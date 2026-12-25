@@ -129,6 +129,14 @@ export async function ensureSheetSetup(): Promise<void> {
   console.log('Google Sheet ready');
 }
 
+// Numeric id of a tab (needed to delete rows).
+export async function getSheetId(title: string): Promise<number> {
+  const meta = await api.spreadsheets.get({ spreadsheetId, fields: 'sheets.properties' });
+  const sheet = meta.data.sheets?.find((s) => s.properties?.title === title);
+  if (sheet?.properties?.sheetId == null) throw new Error(`Tab not found: ${title}`);
+  return sheet.properties.sheetId;
+}
+
 // "YYYY-MM-DD HH:mm:ss" in India time
 export function nowIST(): string {
   return new Date()

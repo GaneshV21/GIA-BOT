@@ -13,6 +13,7 @@ import { handleNaturalText } from './services/assistant';
 import { todayIST, transcribeAudio } from './ai/gemini';
 import cron from 'node-cron';
 import { buildReportPdf, getDayReport, previousDay } from './services/report';
+import { addDays, morningReminderText, prettyDay, upcomingReminders } from './services/reminders';
 
 const bot = new Bot(config.botToken);
 
@@ -112,10 +113,22 @@ bot.command('report', async (ctx) => {
   await sendDailyReport(day);
 });
 
+// /reminders -> everything in the next 30 days
+bot.command('reminders', async (ctx) => {
+  const today = todayIST();
+  const until = addDays(today, 30);
+  const list = await upcomingReminders(today, until);
+  if (!list.length) return ctx.reply('No reminders in the next 30 days.');
+  const lines = list.map((r) => `• ${prettyDay(r.on)} - ${r.title}${r.repeatYearly ? ' 🔁' : ''}`);
+  return ctx.reply(`🔔 Next 30 days:\n${lines.join('\n')}\n\n🔁 = every year`);
+});
+
 // Plain typed message, e.g. "gave 20000 for plumber and 250 for tea"
 bot.on('message:text', async (ctx) => {
   if (ctx.message.text.startsWith('/')) {
-    return ctx.reply('Unknown command. Try /setbalance, /add, /income, /balance, /undo');
+    return ctx.reply(
+      'Unknown command. Try /setbalance, /add, /income, /balance, /undo, /report, /reminders'
+    );
   }
   await ctx.replyWithChatAction('typing');
   const reply = await handleNaturalText(config.myId, ctx.message.text, (day) =>
@@ -158,15 +171,23 @@ bot.catch(async (err) => {
 async function main() {
   await ensureSheetSetup();
 
-  // Every morning at 8:00 AM India time: send yesterday's report.
+  // Every morning at 8:00 AM India time: yesterday's report, then today's/tomorrow's reminders.
+  // Each part is tried separately so one failing doesn't block the other.
   cron.schedule(
     '0 8 * * *',
     async () => {
+      const today = todayIST();
       try {
-        await sendDailyReport(previousDay(todayIST()), true);
+        await sendDailyReport(previousDay(today), true);
         console.log('Daily report sent');
       } catch (err) {
         console.error('Daily report failed:', err);
+      }
+      try {
+        const text = await morningReminderText(today);
+        if (text) await bot.api.sendMessage(config.myId, text);
+      } catch (err) {
+        console.error('Reminders failed:', err);
       }
     },
     { timezone: 'Asia/Kolkata' }
