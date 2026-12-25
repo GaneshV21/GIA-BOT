@@ -1,6 +1,5 @@
 import PDFDocument from 'pdfkit';
-import { Account } from '../models/Account';
-import { Transaction } from '../models/Transaction';
+import { getOpeningBalance, readExpenseRows } from './ledger';
 
 // PDFKit's built-in font has no ₹ glyph, so the PDF uses "Rs."
 function rs(n: number): string {
@@ -14,13 +13,6 @@ export function previousDay(day: string): string {
   return d.toISOString().slice(0, 10);
 }
 
-// Start and end of an Indian calendar day as real timestamps.
-function dayRange(day: string) {
-  const start = new Date(`${day}T00:00:00+05:30`);
-  const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
-  return { start, end };
-}
-
 export interface DayReport {
   day: string;
   entries: { type: 'expense' | 'income'; item: string; category: string; amount: number }[];
@@ -30,22 +22,19 @@ export interface DayReport {
   closingInHand: number; // balance at the end of the day
 }
 
-export async function getDayReport(telegramId: string, day: string): Promise<DayReport> {
-  const { start, end } = dayRange(day);
-  const account = await Account.findOne({ telegramId });
+export async function getDayReport(_telegramId: string, day: string): Promise<DayReport> {
+  const [opening, rows] = await Promise.all([getOpeningBalance(), readExpenseRows()]);
+  const live = rows.filter((r) => !r.deleted);
 
-  const before = await Transaction.aggregate([
-    { $match: { telegramId, deleted: false, date: { $lt: start } } },
-    { $group: { _id: '$type', total: { $sum: '$amount' } } },
-  ]);
-  let openingInHand = account?.openingBalance ?? 0;
-  for (const row of before) openingInHand += row._id === 'income' ? row.total : -row.total;
+  // Money in hand at the start of the day = opening + everything before that day.
+  let openingInHand = opening;
+  for (const r of live) {
+    if (r.date < day) openingInHand += r.type === 'income' ? r.amount : -r.amount;
+  }
 
-  const docs = await Transaction.find({
-    telegramId,
-    deleted: false,
-    date: { $gte: start, $lt: end },
-  }).sort({ date: 1, createdAt: 1 });
+  const docs = live
+    .filter((r) => r.date === day)
+    .sort((a, b) => a.addedAt.localeCompare(b.addedAt) || a.rowNumber - b.rowNumber);
 
   const entries = docs.map((d) => ({
     type: d.type,

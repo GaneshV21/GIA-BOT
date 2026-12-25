@@ -22,9 +22,9 @@
   "homepage": "https://github.com/GaneshV21/GIA-BOT#readme",
   "dependencies": {
     "@google/genai": "^3.12.0",
+    "@googleapis/sheets": "^18.3.0",
     "dotenv": "^18.0.10",
     "grammy": "^1.48.0",
-    "mongoose": "^9.13.6",
     "node-cron": "^4.6.0",
     "pdfkit": "^0.21.0"
   },

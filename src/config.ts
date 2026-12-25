@@ -11,5 +11,7 @@ export const config = {
   myId: required('MY_ID'),                  
   geminiApiKey: required('GEMINI_API_KEY'), 
   geminiModel: process.env.GEMINI_CHAT_MODEL || 'gemini-2.5-flash', // must support audio input
-  mongoUri: required('MONGO_URI'),          
+  googleSheetId: required('GOOGLE_SHEET_ID'), // from the sheet URL: /spreadsheets/d/<THIS>/edit
+  googleServiceAccountFile:
+    process.env.GOOGLE_SERVICE_ACCOUNT_FILE || 'google-service-account.json',
 };

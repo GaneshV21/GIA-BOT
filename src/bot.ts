@@ -1,6 +1,6 @@
 import { Bot, InputFile } from 'grammy';
 import { config } from './config';
-import { connectDb } from './db.js';
+import { ensureSheetSetup } from './sheets/client';
 import {
   addTransaction,
   formatRupees,
@@ -156,7 +156,7 @@ bot.catch(async (err) => {
 });
 
 async function main() {
-  await connectDb();
+  await ensureSheetSetup();
 
   // Every morning at 8:00 AM India time: send yesterday's report.
   cron.schedule(
