@@ -10,16 +10,47 @@ import {
   readReminders,
   upcomingReminders,
 } from './reminders';
+import { applyByCompany, applyByNumbers } from '../jobs/applications';
 
-// sendReport: sends the PDF for a day (YYYY-MM-DD) to the user.
-export async function handleNaturalText(
-  telegramId: string,
-  text: string,
-  sendReport: (day: string) => Promise<void>
-): Promise<string> {
+// Things that send files or long-running results to the user; they live in bot.ts.
+export interface Actions {
+  sendReport: (day: string) => Promise<void>; // expense PDF for a day
+  sendJobs: (day: string) => Promise<void>; // job list + PDF for a day
+  sendPendingJobs: (day: string) => Promise<boolean>; // not-applied jobs + PDF; false if no jobs that day
+  jobSearch: (force: boolean) => Promise<void>; // run today's search (or resend if already done)
+}
+
+// Returns the reply text, or null when the action already sent everything.
+export async function handleNaturalText(text: string, actions: Actions): Promise<string | null> {
   const parsed = await parseMessage(text);
 
   switch (parsed.intent) {
+    case 'mark_applied': {
+      const today = todayIST();
+      if (parsed.appliedNumbers.length) return applyByNumbers(today, parsed.appliedNumbers);
+      if (parsed.appliedCompany) {
+        return applyByCompany(today, parsed.appliedCompany, parsed.appliedRole ?? undefined);
+      }
+      return 'Which job did you apply for? Say the company name, or the number from today\'s list (/jobs).';
+    }
+
+    case 'get_jobs': {
+      const day = parsed.jobsDate ?? todayIST();
+      if (day > todayIST()) return "That day hasn't come yet. Ask for today or an earlier day.";
+      await actions.sendJobs(day);
+      return null;
+    }
+
+    case 'get_pending_jobs': {
+      const sent = await actions.sendPendingJobs(todayIST());
+      return sent ? null : 'No jobs in today\'s list yet. Say "search jobs" to run today\'s search.';
+    }
+
+    case 'search_jobs': {
+      await actions.jobSearch(parsed.searchAgain);
+      return null;
+    }
+
     case 'add_reminder': {
       const r = parsed.reminder;
       if (!r) return parsed.clarification ?? 'Which date should I remember? Please say the date.';
@@ -70,7 +101,7 @@ export async function handleNaturalText(
     case 'get_report': {
       const day = parsed.reportDate ?? todayIST();
       if (day > todayIST()) return "That day hasn't come yet. Ask for today or an earlier day.";
-      await sendReport(day);
+      await actions.sendReport(day);
       return `📄 Here is your PDF report for ${day}.`;
     }
 
@@ -80,7 +111,7 @@ export async function handleNaturalText(
       }
 
       for (const e of parsed.entries) {
-        await addTransaction(telegramId, e.type, e.amount, e.item, e.category, e.date);
+        await addTransaction(e.type, e.amount, e.item, e.category, e.date);
       }
 
       const lines = parsed.entries.map(
@@ -92,7 +123,7 @@ export async function handleNaturalText(
       const received = parsed.entries
         .filter((e) => e.type === 'income')
         .reduce((sum, e) => sum + e.amount, 0);
-      const b = await getBalance(telegramId);
+      const b = await getBalance();
 
       let reply = `OK Ganesh, noted:\n${lines.join('\n')}\n\n`;
       if (spent) reply += `Your expenses this time: ${formatRupees(spent)}\n`;
@@ -103,7 +134,7 @@ export async function handleNaturalText(
     }
 
     case 'get_balance': {
-      const b = await getBalance(telegramId);
+      const b = await getBalance();
       return (
         `Opening: ${formatRupees(b.opening)}\n` +
         `Income: ${formatRupees(b.income)}\n` +
@@ -114,15 +145,15 @@ export async function handleNaturalText(
 
     case 'total_by_item': {
       if (!parsed.itemQuery) return 'Which item do you want the total for?';
-      const t = await totalByItem(telegramId, parsed.itemQuery);
+      const t = await totalByItem(parsed.itemQuery);
       if (t.count === 0) return `No expenses found for "${parsed.itemQuery}".`;
       return `Total spent on "${parsed.itemQuery}": ${formatRupees(t.total)} (${t.count} entries)`;
     }
 
     case 'undo': {
-      const removed = await undoLast(telegramId);
+      const removed = await undoLast();
       if (!removed) return 'Nothing to undo.';
-      const b = await getBalance(telegramId);
+      const b = await getBalance();
       return (
         `Removed ${removed.type} ${formatRupees(removed.amount)} - ${removed.item}\n` +
         `Balance in hand: ${formatRupees(b.balance)}`
@@ -131,8 +162,8 @@ export async function handleNaturalText(
 
     default:
       return (
-        parsed.clarification ??
-        `Sorry, I did not understand. Try: "gave 20000 for plumber work" or "remind me 3rd March is my mother's birthday".`
+        (parsed.clarification ? `${parsed.clarification}\n\n` : 'Sorry, I did not understand that. ') +
+        'Send /help to see everything I can do, with examples.'
       );
   }
 }

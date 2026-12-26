@@ -8,7 +8,6 @@ import {
 } from '../sheets/client';
 
 // Storage: Google Sheet. Settings!B1 = opening balance, Expenses tab = one row per entry.
-// The telegramId parameters are kept so callers don't change; the sheet holds one person's data.
 
 export type TransactionType = 'expense' | 'income';
 
@@ -83,7 +82,7 @@ export async function getOpeningBalance(): Promise<number> {
   return Number(res.data.values?.[0]?.[0]) || 0;
 }
 
-export async function setOpeningBalance(_telegramId: string, amount: number): Promise<void> {
+export async function setOpeningBalance(amount: number): Promise<void> {
   await api.spreadsheets.values.update({
     spreadsheetId,
     range: OPENING_BALANCE_CELL,
@@ -94,7 +93,6 @@ export async function setOpeningBalance(_telegramId: string, amount: number): Pr
 
 // date: "YYYY-MM-DD" (an Indian calendar day) or null for today.
 export async function addTransaction(
-  _telegramId: string,
   type: TransactionType,
   amount: number,
   item: string,
@@ -113,7 +111,7 @@ export async function addTransaction(
 }
 
 // Balance = opening + income - expenses. Always calculated here, never by the AI.
-export async function getBalance(_telegramId: string): Promise<Balance> {
+export async function getBalance(): Promise<Balance> {
   const [opening, rows] = await Promise.all([getOpeningBalance(), readExpenseRows()]);
   let income = 0;
   let expense = 0;
@@ -126,7 +124,7 @@ export async function getBalance(_telegramId: string): Promise<Balance> {
 }
 
 // Total spent on items containing a word, e.g. "plumber" -> all plumber entries.
-export async function totalByItem(_telegramId: string, query: string) {
+export async function totalByItem(query: string) {
   const q = query.toLowerCase();
   const matches = (await readExpenseRows()).filter(
     (r) => !r.deleted && r.type === 'expense' && r.item.toLowerCase().includes(q)
@@ -135,7 +133,7 @@ export async function totalByItem(_telegramId: string, query: string) {
 }
 
 // Soft delete: sets Deleted = TRUE on the most recently added entry.
-export async function undoLast(_telegramId: string): Promise<ExpenseRow | null> {
+export async function undoLast(): Promise<ExpenseRow | null> {
   const live = (await readExpenseRows()).filter((r) => !r.deleted);
   if (!live.length) return null;
   // Most recent by "Added At" (sortable text), then by row position.

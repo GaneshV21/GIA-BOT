@@ -1,9 +1,17 @@
 import 'dotenv/config';
+import fs from 'fs';
+import path from 'path';
 
 function required(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`Missing environment variable: ${name}`);
   return value;
+}
+
+function findResume(dir: string): string | null {
+  if (!fs.existsSync(dir)) return null;
+  const file = fs.readdirSync(dir).find((f) => /\.(pdf|txt|md)$/i.test(f));
+  return file ? path.join(dir, file) : null;
 }
 
 export const config = {
@@ -14,4 +22,20 @@ export const config = {
   googleSheetId: required('GOOGLE_SHEET_ID'), // from the sheet URL: /spreadsheets/d/<THIS>/edit
   googleServiceAccountFile:
     process.env.GOOGLE_SERVICE_ACCOUNT_FILE || 'google-service-account.json',
+
+  // ---- Job agent ----
+  // .pdf, .txt or .md; read only, never changed. Default: the first such file in src/Resume.
+  resumeFile: process.env.RESUME_FILE || findResume('src/Resume') || 'resume.pdf',
+  // Optional: comma list like "Node.js Developer, Full Stack Developer". Empty = roles from your resume.
+  jobRoles: (process.env.JOB_ROLES || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+  jobMinMatch: Number(process.env.JOB_MIN_MATCH) || 85,
+  jobTopN: Number(process.env.JOB_TOP_N) || 15,
+  // Optional: your total experience in years (e.g. 3.5). Overrides what is read from the resume.
+  yearsExperience: Number(process.env.YEARS_EXPERIENCE) > 0 ? Number(process.env.YEARS_EXPERIENCE) : null,
+  // Job sources: JSearch and SerpApi (each skipped if no key) and Remotive (no key needed).
+  rapidApiKey: process.env.RAPIDAPI_KEY || '', // JSearch on RapidAPI
+  serpApiKey: process.env.SERPAPI_KEY || '', // Google Jobs via SerpApi
 };

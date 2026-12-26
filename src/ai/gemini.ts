@@ -12,6 +12,10 @@ export type Intent =
   | 'add_reminder'
   | 'list_reminders'
   | 'delete_reminder'
+  | 'mark_applied'
+  | 'get_jobs'
+  | 'get_pending_jobs'
+  | 'search_jobs'
   | 'unknown';
 
 export interface ParsedReminder {
@@ -37,6 +41,11 @@ export interface ParsedMessage {
   reminder: ParsedReminder | null; // only for add_reminder
   reminderQuery: string | null; // only for delete_reminder
   listUntil: string | null; // YYYY-MM-DD, only for list_reminders
+  appliedNumbers: number[]; // only for mark_applied: numbers from today's job list
+  appliedCompany: string | null; // only for mark_applied
+  appliedRole: string | null; // only for mark_applied
+  jobsDate: string | null; // YYYY-MM-DD, only for get_jobs
+  searchAgain: boolean; // only for search_jobs: user wants a fresh search even if it already ran
   clarification: string | null;
 }
 
@@ -49,6 +58,10 @@ const INTENTS: Intent[] = [
   'add_reminder',
   'list_reminders',
   'delete_reminder',
+  'mark_applied',
+  'get_jobs',
+  'get_pending_jobs',
+  'search_jobs',
   'unknown',
 ];
 
@@ -65,12 +78,12 @@ function nextMarch3(today: string): string {
 }
 
 function buildPrompt(today: string): string {
-  return `You are Gia, a personal assistant in India who tracks house expenses and date reminders.
+  return `You are Gia, a personal assistant in India who tracks house expenses, date reminders and job applications.
 Read the user's message and reply with ONLY a JSON object, no other text.
 
 JSON format:
 {
-  "intent": "add_entries" | "get_balance" | "total_by_item" | "undo" | "get_report" | "add_reminder" | "list_reminders" | "delete_reminder" | "unknown",
+  "intent": "add_entries" | "get_balance" | "total_by_item" | "undo" | "get_report" | "add_reminder" | "list_reminders" | "delete_reminder" | "mark_applied" | "get_jobs" | "get_pending_jobs" | "search_jobs" | "unknown",
   "entries": [
     { "type": "expense" | "income", "item": string, "amount": integer, "category": string, "date": "YYYY-MM-DD" | null }
   ],
@@ -79,6 +92,11 @@ JSON format:
   "reminder": { "title": string, "date": "YYYY-MM-DD", "repeat_yearly": boolean, "notes": string } | null,
   "reminder_query": string | null,
   "list_until": "YYYY-MM-DD" | null,
+  "applied_numbers": integer[],
+  "applied_company": string | null,
+  "applied_role": string | null,
+  "jobs_date": "YYYY-MM-DD" | null,
+  "search_again": boolean,
   "clarification": string | null
 }
 
@@ -92,7 +110,7 @@ Rules:
 - intent "get_balance" when the user asks the balance or money in hand.
 - intent "total_by_item" when the user asks how much was spent on something. Put that thing in "item_query".
 - intent "undo" when the user wants to remove or cancel the last entry.
-- intent "get_report" when the user asks for a report, PDF, statement or summary of a day. Put that day in "report_date" as YYYY-MM-DD ("today" = ${today}, "yesterday" = the day before). If no day is said, use ${today}.
+- intent "get_report" when the user asks for an EXPENSE report, PDF, statement or summary of a day. Put that day in "report_date" as YYYY-MM-DD ("today" = ${today}, "yesterday" = the day before). If no day is said, use ${today}.
 - intent "add_reminder" when the user asks to remember or be reminded of a date or event (birthday, anniversary, bill, appointment). Fill "reminder":
   - "title": short, in the user's words, e.g. "Mother's birthday", "Pay EB bill".
   - "date": YYYY-MM-DD. If the user gives no year, use the next time that day comes, on or after ${today}.
@@ -101,6 +119,10 @@ Rules:
   - If the date is missing or unclear, set "reminder" to null and ask for the date in "clarification".
 - intent "list_reminders" when the user asks what reminders, birthdays or events are coming. Set "list_until" to the last day asked about: "this week" = 6 days after ${today}, "this month" = last day of this month, "next month" = last day of next month. If no period is said, null.
 - intent "delete_reminder" when the user wants to remove or cancel a reminder. Put words that identify it in "reminder_query", e.g. "EB bill".
+- intent "mark_applied" when the user says they applied for a job. Put job numbers they mention (e.g. "applied to 2 and 5", "job number 3") in "applied_numbers". If they name a company, put it in "applied_company", and the role (if said) in "applied_role". Otherwise [] and null.
+- intent "get_pending_jobs" when the user asks which jobs are pending, not applied yet, or left to apply (e.g. "any pending jobs today?", "which jobs I didn't apply", "innum apply pannatha jobs").
+- intent "get_jobs" when the user asks to see or send the job list / job PDF / job matches (e.g. "send today's jobs", "show yesterday's job list"). Put the day in "jobs_date" as YYYY-MM-DD; if no day is said, null.
+- intent "search_jobs" when the user asks to search, find, fetch or run the job search (e.g. "search jobs", "find new jobs", "job listing not came, run it"). "search_again" = true only if they clearly want a fresh search again (e.g. "search again", "run it once more"), else false.
 - Otherwise intent "unknown".
 - NEVER guess a missing amount. If an amount or item is unclear, skip that entry and write a short question in "clarification".
 - The message may be English, Tamil, or Tanglish.
@@ -158,6 +180,11 @@ function sanitize(raw: any): ParsedMessage {
       ? raw.reminder_query.trim()
       : null;
 
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const appliedNumbers = Array.isArray(raw?.applied_numbers)
+    ? raw.applied_numbers.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+    : [];
+
   return {
     intent,
     entries: intent === 'add_entries' ? entries : [],
@@ -166,6 +193,11 @@ function sanitize(raw: any): ParsedMessage {
     reminder,
     reminderQuery,
     listUntil,
+    appliedNumbers: intent === 'mark_applied' ? appliedNumbers : [],
+    appliedCompany: intent === 'mark_applied' ? text(raw?.applied_company) : null,
+    appliedRole: intent === 'mark_applied' ? text(raw?.applied_role) : null,
+    jobsDate: intent === 'get_jobs' && DAY_RE.test(String(raw?.jobs_date ?? '')) ? String(raw.jobs_date) : null,
+    searchAgain: intent === 'search_jobs' && raw?.search_again === true,
     clarification,
   };
 }

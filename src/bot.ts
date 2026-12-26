@@ -9,11 +9,19 @@ import {
   setOpeningBalance,
   undoLast,
 } from './services/ledger';
-import { handleNaturalText } from './services/assistant';
+import { handleNaturalText, type Actions } from './services/assistant';
 import { todayIST, transcribeAudio } from './ai/gemini';
 import cron from 'node-cron';
 import { buildReportPdf, getDayReport, previousDay } from './services/report';
 import { addDays, morningReminderText, prettyDay, upcomingReminders } from './services/reminders';
+import { runJobAgent } from './jobs/agent';
+import { applyByNumbers, jobsSummaryText, PENDING_NOTE, pendingJobs, pendingJobsText } from './jobs/applications';
+import { usageText } from './jobs/usage';
+import { buildJobsPdf } from './jobs/pdf';
+import { jobsForDay } from './jobs/sheet';
+import { getRunStatus, noJobsReason } from './jobs/status';
+import { getProfile, searchRoles } from './jobs/profile';
+import { HELP_TEXT, MENU_COMMANDS } from './help';
 
 const bot = new Bot(config.botToken);
 
@@ -24,15 +32,21 @@ bot.use(async (ctx, next) => {
 });
 
 bot.command('start', (ctx) =>
-  ctx.reply('Good morning, Ganesh! This is Gia. What would you like to note today?')
+  ctx.reply(
+    'Hi Ganesh! I am GIA, your assistant for expenses, reminders and jobs. What would you like to note today?\n\n' +
+      'Send /help to see everything I can do.'
+  )
 );
+
+// /help -> every command with examples
+bot.command('help', (ctx) => ctx.reply(HELP_TEXT));
 
 // /setbalance 500000
 bot.command('setbalance', async (ctx) => {
   const amount = parseAmount(ctx.match.trim());
-  if (!amount) return ctx.reply('Usage: /setbalance 500000');
-  await setOpeningBalance(config.myId, amount);
-  const b = await getBalance(config.myId);
+  if (!amount) return ctx.reply('Usage: /setbalance 500000\nAll commands: /help');
+  await setOpeningBalance(amount);
+  const b = await getBalance();
   return ctx.reply(
     `Opening balance set to ${formatRupees(amount)}.\nBalance in hand: ${formatRupees(b.balance)}`
   );
@@ -42,10 +56,10 @@ bot.command('setbalance', async (ctx) => {
 bot.command('add', async (ctx) => {
   const [amountText, ...rest] = ctx.match.trim().split(/\s+/);
   const amount = parseAmount(amountText);
-  if (!amount) return ctx.reply('Usage: /add 20000 plumber work');
+  if (!amount) return ctx.reply('Usage: /add 20000 plumber work\nAll commands: /help');
   const item = rest.join(' ') || 'misc';
-  await addTransaction(config.myId, 'expense', amount, item);
-  const b = await getBalance(config.myId);
+  await addTransaction('expense', amount, item);
+  const b = await getBalance();
   return ctx.reply(
     `Added expense ${formatRupees(amount)} - ${item}\nBalance in hand: ${formatRupees(b.balance)}`
   );
@@ -55,17 +69,17 @@ bot.command('add', async (ctx) => {
 bot.command('income', async (ctx) => {
   const [amountText, ...rest] = ctx.match.trim().split(/\s+/);
   const amount = parseAmount(amountText);
-  if (!amount) return ctx.reply('Usage: /income 100000 bank');
+  if (!amount) return ctx.reply('Usage: /income 100000 bank\nAll commands: /help');
   const item = rest.join(' ') || 'income';
-  await addTransaction(config.myId, 'income', amount, item);
-  const b = await getBalance(config.myId);
+  await addTransaction('income', amount, item);
+  const b = await getBalance();
   return ctx.reply(
     `Added income ${formatRupees(amount)} - ${item}\nBalance in hand: ${formatRupees(b.balance)}`
   );
 });
 
 bot.command('balance', async (ctx) => {
-  const b = await getBalance(config.myId);
+  const b = await getBalance();
   return ctx.reply(
     `Opening: ${formatRupees(b.opening)}\n` +
       `Income: ${formatRupees(b.income)}\n` +
@@ -75,9 +89,9 @@ bot.command('balance', async (ctx) => {
 });
 
 bot.command('undo', async (ctx) => {
-  const removed = await undoLast(config.myId);
+  const removed = await undoLast();
   if (!removed) return ctx.reply('Nothing to undo.');
-  const b = await getBalance(config.myId);
+  const b = await getBalance();
   return ctx.reply(
     `Removed ${removed.type} ${formatRupees(removed.amount)} - ${removed.item}\n` +
       `Balance in hand: ${formatRupees(b.balance)}`
@@ -87,7 +101,7 @@ bot.command('undo', async (ctx) => {
 // Builds the PDF for one day and sends it to Ganesh.
 // morning = true only for the 8 AM scheduled send.
 async function sendDailyReport(day: string, morning = false) {
-  const report = await getDayReport(config.myId, day);
+  const report = await getDayReport(day);
   const pdf = await buildReportPdf(report);
   const caption =
     `${morning ? 'Good morning Ganesh! ' : ''}Report for ${day}\n` +
@@ -107,7 +121,7 @@ bot.command('report', async (ctx) => {
   let day = previousDay(today);
   if (arg === 'today') day = today;
   else if (/^\d{4}-\d{2}-\d{2}$/.test(arg)) day = arg;
-  else if (arg) return ctx.reply('Usage: /report, /report today, or /report 2026-12-20');
+  else if (arg) return ctx.reply('Usage: /report, /report today, or /report 2026-12-20\nAll commands: /help');
 
   await ctx.replyWithChatAction('upload_document');
   await sendDailyReport(day);
@@ -123,18 +137,152 @@ bot.command('reminders', async (ctx) => {
   return ctx.reply(`🔔 Next 30 days:\n${lines.join('\n')}\n\n🔁 = every year`);
 });
 
+// /profile -> what GIA read from the resume (to check nothing was added or changed)
+bot.command('profile', async (ctx) => {
+  await ctx.replyWithChatAction('typing');
+  const p = await getProfile();
+  return ctx.reply(
+    `📄 From your resume (${config.resumeFile})\n\n` +
+      `Name: ${p.name}\nExperience: ${p.yearsExperience ?? '?'} years\nCurrent role: ${p.currentRole}\n\n` +
+      `Skills: ${p.skills.join(', ')}\n\n` +
+      `Searching for: ${searchRoles(p).join(' | ')}` +
+      (config.jobRoles.length ? ' (from JOB_ROLES)' : ' (from your resume)')
+  );
+});
+
+// Today's job search, from /jobsearch or words like "search jobs".
+// Already ran today (by the 6 AM cron or an earlier request)? Resend today's list + PDF from
+// the sheet, with no API calls. Otherwise (cron missed, or it failed) run the search now.
+// force = true ("/jobsearch again") searches anyway; only jobs not already in the sheet are added.
+// The search runs in the background (takes a few minutes), so the bot keeps answering meanwhile.
+async function jobSearch(force = false) {
+  const today = todayIST();
+  const status = getRunStatus(today);
+  const say = (text: string) => bot.api.sendMessage(config.myId, text);
+
+  if (status?.state === 'running') {
+    await say('⏳ Today\'s job search is already running. Ask again in a few minutes.');
+    return;
+  }
+  const alreadyDone = status?.state === 'ok' || (await jobsForDay(today)).length > 0;
+  if (alreadyDone && !force) {
+    const at = status?.at
+      ? ` at ${new Date(status.at).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })}`
+      : '';
+    await say(
+      `✅ Today's job search already ran${at}. Here is today's list again (no new API calls).\n` +
+        `To search again anyway, send: /jobsearch again`
+    );
+    await sendJobs(today);
+    return;
+  }
+
+  await say('🔎 Searching jobs now. This takes a few minutes; I will message you when done.');
+  runJobAgent(today)
+    .then(async (r) => {
+      await say(`Done. Fetched ${r.fetched}, checked ${r.scored} closely, added ${r.added}.\n(${r.notes.join(' · ')})`);
+      await sendJobs(today);
+    })
+    .catch((err) => {
+      console.error('Job search failed:', err);
+      say(`⚠️ Today's job listing is not running: ${err?.message ?? err}`).catch(() => {});
+    });
+}
+
+// /jobsearch (or /findjobs); /jobsearch again -> search even if it already ran today
+bot.command(['jobsearch', 'findjobs'], async (ctx) => {
+  await jobSearch(ctx.match.trim().toLowerCase() === 'again');
+});
+
+// Job lists contain many links; don't show a big preview card for the first one.
+const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
+
+// Sends a day's jobs: the numbered text list, then the PDF (only that day's jobs) with
+// clickable apply links and full cover letters. No PDF when there are no jobs that day.
+// With no jobs, it says why: search failed / still running / never ran / ran but nothing new.
+async function sendJobs(day: string) {
+  const jobs = await jobsForDay(day);
+  if (!jobs.length) {
+    const usage = await usageText();
+    await bot.api.sendMessage(config.myId, noJobsReason(day) + (usage ? `\n\n${usage}` : ''), NO_PREVIEW);
+    return;
+  }
+  await bot.api.sendMessage(config.myId, await jobsSummaryText(day), NO_PREVIEW);
+  const entries = jobs.map((j, i) => ({ n: i + 1, j }));
+  const pdf = await buildJobsPdf(day, entries, await usageText());
+  await bot.api.sendDocument(config.myId, new InputFile(pdf, `jobs-${day}.pdf`), {
+    caption: `📄 ${jobs.length} jobs for ${day}: apply links + cover letters`,
+  });
+}
+
+// 8 PM and /pending: short message + a PDF of only the jobs not applied yet (same numbers as
+// the morning list, so /applied still works). Returns false when there were no jobs that day.
+async function sendPendingJobs(day: string): Promise<boolean> {
+  const text = await pendingJobsText(day);
+  if (!text) return false;
+  await bot.api.sendMessage(config.myId, text, NO_PREVIEW);
+  const { pending } = await pendingJobs(day);
+  if (!pending.length) return true;
+  const pdf = await buildJobsPdf(day, pending, await usageText(), {
+    title: 'Not Applied Yet',
+    note: PENDING_NOTE,
+  });
+  await bot.api.sendDocument(config.myId, new InputFile(pdf, `pending-jobs-${day}.pdf`), {
+    caption: `📄 ${pending.length} jobs still to apply for ${day}: apply links + cover letters`,
+  });
+  return true;
+}
+
+// /jobs            -> today's matches (text + PDF)
+// /jobs 2026-12-24 -> that day's matches
+bot.command('jobs', async (ctx) => {
+  const arg = ctx.match.trim();
+  if (arg && !/^\d{4}-\d{2}-\d{2}$/.test(arg)) return ctx.reply('Usage: /jobs or /jobs 2026-12-24\nAll commands: /help');
+  await ctx.replyWithChatAction('upload_document');
+  await sendJobs(arg || todayIST());
+});
+
+// /usage -> searches left on JSearch and SerpApi this month
+bot.command('usage', async (ctx) => ctx.reply((await usageText()) || 'No job search API keys set.'));
+
+// /pending -> today's jobs not applied yet, text + PDF (same as the 8 PM message)
+bot.command('pending', async (ctx) => {
+  await ctx.replyWithChatAction('upload_document');
+  if (!(await sendPendingJobs(todayIST()))) await ctx.reply('No jobs in today\'s list.');
+});
+
+// /applied 1 3 5 -> mark jobs from today's list as applied
+bot.command('applied', async (ctx) => {
+  const numbers = ctx.match
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map(Number);
+  if (!numbers.length || numbers.some((n) => !Number.isInteger(n))) {
+    return ctx.reply(
+      'Send the job numbers from today\'s list, e.g. /applied 1 3 5\n' +
+        'Or just say "I applied for <company>". See the list with /jobs, all commands with /help'
+    );
+  }
+  return ctx.reply(await applyByNumbers(todayIST(), numbers));
+});
+
+// What normal messages and voice notes can trigger (see services/assistant.ts).
+const actions: Actions = {
+  sendReport: (day) => sendDailyReport(day),
+  sendJobs,
+  sendPendingJobs,
+  jobSearch,
+};
+
 // Plain typed message, e.g. "gave 20000 for plumber and 250 for tea"
 bot.on('message:text', async (ctx) => {
   if (ctx.message.text.startsWith('/')) {
-    return ctx.reply(
-      'Unknown command. Try /setbalance, /add, /income, /balance, /undo, /report, /reminders'
-    );
+    const name = ctx.message.text.split(/\s/)[0];
+    return ctx.reply(`I don't know the command ${name}. Send /help to see all commands.`);
   }
   await ctx.replyWithChatAction('typing');
-  const reply = await handleNaturalText(config.myId, ctx.message.text, (day) =>
-    sendDailyReport(day)
-  );
-  return ctx.reply(reply);
+  const reply = await handleNaturalText(ctx.message.text, actions);
+  if (reply) await ctx.reply(reply);
 });
 
 // Voice note: download -> Gemini transcribes -> same logic as text
@@ -155,14 +303,19 @@ bot.on('message:voice', async (ctx) => {
 
   // Show what was heard first, so it appears above any PDF that gets sent.
   await ctx.reply(`🎙 I heard: "${transcript}"`);
-  const reply = await handleNaturalText(config.myId, transcript, (day) => sendDailyReport(day));
-  return ctx.reply(reply);
+  const reply = await handleNaturalText(transcript, actions);
+  if (reply) await ctx.reply(reply);
 });
+
+// Anything else (photo, sticker, file, location...): GIA only understands text and voice.
+bot.on('message', (ctx) =>
+  ctx.reply('I can only read text messages and voice notes. Send /help to see what I can do.')
+);
 
 bot.catch(async (err) => {
   console.error('Bot error:', err.error);
   try {
-    await err.ctx.reply('Something went wrong. Nothing was saved from that message. Please try again.');
+    await err.ctx.reply('Something went wrong. Nothing was saved from that message. Please try again, or send /help to see what I can do.');
   } catch {
     // ignore: reply itself failed
   }
@@ -189,9 +342,49 @@ async function main() {
       } catch (err) {
         console.error('Reminders failed:', err);
       }
+      try {
+        await sendJobs(today);
+      } catch (err) {
+        console.error('Jobs summary failed:', err);
+      }
     },
     { timezone: 'Asia/Kolkata' }
   );
+
+  // Every evening at 8:00 PM: jobs from today not applied yet, text + PDF (nothing sent if no jobs today).
+  cron.schedule(
+    '0 20 * * *',
+    async () => {
+      try {
+        await sendPendingJobs(todayIST());
+      } catch (err) {
+        console.error('Evening job reminder failed:', err);
+      }
+    },
+    { timezone: 'Asia/Kolkata' }
+  );
+
+  // Every morning at 6:00 AM: job search, so results are in the sheet before the 8 AM message.
+  cron.schedule(
+    '0 6 * * *',
+    async () => {
+      try {
+        await runJobAgent(todayIST());
+      } catch (err) {
+        console.error('Job agent failed:', err);
+        await bot.api
+          .sendMessage(
+            config.myId,
+            `⚠️ Today's job listing is not running: ${(err as Error)?.message ?? err}\nSend /jobsearch to try again.`
+          )
+          .catch(() => {});
+      }
+    },
+    { timezone: 'Asia/Kolkata' }
+  );
+
+  // Commands shown in Telegram's Menu button.
+  await bot.api.setMyCommands(MENU_COMMANDS).catch((err) => console.error('setMyCommands failed:', err));
 
   await bot.start();
 }

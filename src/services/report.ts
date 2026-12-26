@@ -22,7 +22,7 @@ export interface DayReport {
   closingInHand: number; // balance at the end of the day
 }
 
-export async function getDayReport(_telegramId: string, day: string): Promise<DayReport> {
+export async function getDayReport(day: string): Promise<DayReport> {
   const [opening, rows] = await Promise.all([getOpeningBalance(), readExpenseRows()]);
   const live = rows.filter((r) => !r.deleted);
 

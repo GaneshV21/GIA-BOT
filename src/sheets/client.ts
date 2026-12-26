@@ -48,6 +48,9 @@ const HEADERS: Record<string, string[]> = {
     'Apply Link',
     'Cover Letter',
     'Status',
+    'Posted On',
+    'Source',
+    'Applied On',
   ],
 };
 
@@ -81,10 +84,16 @@ export async function ensureSheetSetup(): Promise<void> {
     }
   }
 
-  // Headers: only write if row 1 is empty, then make them bold.
+  // Headers: write if row 1 is empty, or add new columns at the end if row 1 is an older,
+  // shorter version of the same headers. Anything else is left alone.
   for (const [tab, headers] of Object.entries(HEADERS)) {
     const row1 = await api.spreadsheets.values.get({ spreadsheetId, range: `${tab}!1:1` });
-    if (row1.data.values?.[0]?.length) continue;
+    const current = (row1.data.values?.[0] ?? []).map(String);
+    const isOlderVersion =
+      current.length > 0 &&
+      current.length < headers.length &&
+      current.every((h, i) => h === headers[i]);
+    if (current.length && !isOlderVersion) continue;
     await api.spreadsheets.values.update({
       spreadsheetId,
       range: `${tab}!A1`,

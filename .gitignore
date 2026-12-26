@@ -4,3 +4,8 @@ dist
 # Google service account key (secret)
 google-service-account.json
 *service-account*.json
+
+# Personal files used by the job agent
+resume.*
+data/
+src/Resume/
