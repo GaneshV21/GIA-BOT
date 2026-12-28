@@ -178,7 +178,7 @@ async function jobSearch(force = false) {
   }
 
   await say('🔎 Searching jobs now. This takes a few minutes; I will message you when done.');
-  runJobAgent(today)
+  const search = runJobAgent(today)
     .then(async (r) => {
       await say(`Done. Fetched ${r.fetched}, checked ${r.scored} closely, added ${r.added}.\n(${r.notes.join(' · ')})`);
       await sendJobs(today);
@@ -187,6 +187,8 @@ async function jobSearch(force = false) {
       console.error('Job search failed:', err);
       say(`⚠️ Today's job listing is not running: ${err?.message ?? err}`).catch(() => {});
     });
+  // On Vercel the run ends once the message is handled, so wait for the search there.
+  if (process.env.VERCEL) await search;
 }
 
 // /jobsearch (or /findjobs); /jobsearch again -> search even if it already ran today
@@ -321,67 +323,65 @@ bot.catch(async (err) => {
   }
 });
 
+// ---------- Scheduled work: run by the timers in main(), or by Vercel cron (api/cron/[task].ts) ----------
+export const tasks = {
+  // 6 AM: job search, so results are in the sheet before the 8 AM message.
+  async search() {
+    try {
+      await runJobAgent(todayIST());
+    } catch (err) {
+      console.error('Job agent failed:', err);
+      await bot.api
+        .sendMessage(
+          config.myId,
+          `⚠️ Today's job listing is not running: ${(err as Error)?.message ?? err}\nSend /jobsearch to try again.`
+        )
+        .catch(() => {});
+    }
+  },
+
+  // 8 AM: yesterday's report, today's/tomorrow's reminders, today's jobs.
+  // Each part is tried separately so one failing doesn't block the others.
+  async morning() {
+    const today = todayIST();
+    try {
+      await sendDailyReport(previousDay(today), true);
+      console.log('Daily report sent');
+    } catch (err) {
+      console.error('Daily report failed:', err);
+    }
+    try {
+      const text = await morningReminderText(today);
+      if (text) await bot.api.sendMessage(config.myId, text);
+    } catch (err) {
+      console.error('Reminders failed:', err);
+    }
+    try {
+      await sendJobs(today);
+    } catch (err) {
+      console.error('Jobs summary failed:', err);
+    }
+  },
+
+  // 8 PM: jobs from today not applied yet, text + PDF (nothing sent if no jobs today).
+  async evening() {
+    try {
+      await sendPendingJobs(todayIST());
+    } catch (err) {
+      console.error('Evening job reminder failed:', err);
+    }
+  },
+};
+
+export { bot };
+
 async function main() {
   await ensureSheetSetup();
 
-  // Every morning at 8:00 AM India time: yesterday's report, then today's/tomorrow's reminders.
-  // Each part is tried separately so one failing doesn't block the other.
-  cron.schedule(
-    '0 8 * * *',
-    async () => {
-      const today = todayIST();
-      try {
-        await sendDailyReport(previousDay(today), true);
-        console.log('Daily report sent');
-      } catch (err) {
-        console.error('Daily report failed:', err);
-      }
-      try {
-        const text = await morningReminderText(today);
-        if (text) await bot.api.sendMessage(config.myId, text);
-      } catch (err) {
-        console.error('Reminders failed:', err);
-      }
-      try {
-        await sendJobs(today);
-      } catch (err) {
-        console.error('Jobs summary failed:', err);
-      }
-    },
-    { timezone: 'Asia/Kolkata' }
-  );
-
-  // Every evening at 8:00 PM: jobs from today not applied yet, text + PDF (nothing sent if no jobs today).
-  cron.schedule(
-    '0 20 * * *',
-    async () => {
-      try {
-        await sendPendingJobs(todayIST());
-      } catch (err) {
-        console.error('Evening job reminder failed:', err);
-      }
-    },
-    { timezone: 'Asia/Kolkata' }
-  );
-
-  // Every morning at 6:00 AM: job search, so results are in the sheet before the 8 AM message.
-  cron.schedule(
-    '0 6 * * *',
-    async () => {
-      try {
-        await runJobAgent(todayIST());
-      } catch (err) {
-        console.error('Job agent failed:', err);
-        await bot.api
-          .sendMessage(
-            config.myId,
-            `⚠️ Today's job listing is not running: ${(err as Error)?.message ?? err}\nSend /jobsearch to try again.`
-          )
-          .catch(() => {});
-      }
-    },
-    { timezone: 'Asia/Kolkata' }
-  );
+  const at = (time: string, task: () => Promise<void>) => cron.schedule(time, task, { timezone: 'Asia/Kolkata' });
+  at('0 6 * * *', tasks.search); // 6:00 AM
+  at('0 8 * * *', tasks.morning); // 8:00 AM
+  at('0 20 * * *', tasks.evening); // 8:00 PM
 
   // Commands shown in Telegram's Menu button.
   await bot.api.setMyCommands(MENU_COMMANDS).catch((err) => console.error('setMyCommands failed:', err));
@@ -389,8 +389,11 @@ async function main() {
   await bot.start();
 }
 
-main().catch((err) => {
-  console.error('Startup failed:', err);
-  process.exit(1);
-});
-console.log('Gia is starting...');
+// On your PC (npm run dev / npm start) this runs the bot. On Vercel, api/ uses the bot instead.
+if (!process.env.VERCEL) {
+  main().catch((err) => {
+    console.error('Startup failed:', err);
+    process.exit(1);
+  });
+  console.log('Gia is starting...');
+}

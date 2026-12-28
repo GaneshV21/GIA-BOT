@@ -9,7 +9,7 @@ import type { Profile } from './types';
 
 // The resume file is only READ. Nothing here writes to it or rewrites its content.
 
-const CACHE_FILE = path.resolve('data', 'profile.json');
+const CACHE_FILE = path.resolve(config.dataDir, 'profile.json');
 
 // Bump when PROMPT changes so the cached profile is rebuilt.
 const PROMPT_VERSION = 2;
@@ -49,6 +49,11 @@ function readResume(): { parts: Part[]; hash: string } {
 
 // Returns the profile, re-reading the resume only when the file has changed.
 export async function getProfile(): Promise<Profile> {
+  // On Vercel the resume file isn't there: use the copy of data/profile.json from RESUME_PROFILE_JSON.
+  if (config.resumeProfileJson) {
+    const saved = JSON.parse(config.resumeProfileJson);
+    return withOverrides((saved.profile ?? saved) as Profile);
+  }
   const { parts, hash } = readResume();
 
   if (fs.existsSync(CACHE_FILE)) {

@@ -15,7 +15,7 @@ export interface RunStatus {
   notes?: string[];
 }
 
-const FILE = path.resolve('data', 'job-agent-status.json');
+const FILE = path.resolve(config.dataDir, 'job-agent-status.json');
 
 function readAll(): Record<string, RunStatus> {
   try {

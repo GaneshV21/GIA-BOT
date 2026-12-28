@@ -34,7 +34,12 @@ export async function runJobAgent(today: string): Promise<AgentResult> {
   }
 }
 
+// Vercel stops a run after 5 minutes. Finish before that and save what's done:
+// scoring stops after ~2.5 minutes, cover letters after ~4 (jobs past that are saved without one).
+const TIME_LIMIT_MS = process.env.VERCEL ? 240_000 : Infinity;
+
 async function search(today: string): Promise<AgentResult> {
+  const deadline = Date.now() + TIME_LIMIT_MS;
   const profile = await getProfile();
   const roles = searchRoles(profile);
   console.log('Job agent: searching for', roles.join(' | '));
@@ -55,7 +60,7 @@ async function search(today: string): Promise<AgentResult> {
   }
 
   const candidates = preFilter([...unique.values()], profile, roles);
-  const scored = await scoreJobs(candidates, profile);
+  const scored = await scoreJobs(candidates, profile, deadline - 90_000);
   const best = scored
     .filter((j) => j.eligibleFromIndia && j.matchPercent >= config.jobMinMatch)
     .sort((a, b) => b.matchPercent - a.matchPercent)
@@ -63,7 +68,8 @@ async function search(today: string): Promise<AgentResult> {
 
   const withLetters = [];
   for (const job of best) {
-    withLetters.push({ ...job, coverLetter: await writeCoverLetter(job, profile) });
+    const inTime = Date.now() < deadline - 20_000;
+    withLetters.push({ ...job, coverLetter: inTime ? await writeCoverLetter(job, profile) : '' });
   }
   await appendJobs(today, withLetters);
 

@@ -23,6 +23,14 @@ export const config = {
   googleServiceAccountFile:
     process.env.GOOGLE_SERVICE_ACCOUNT_FILE || 'google-service-account.json',
 
+  // ---- Vercel (no files from your PC are there) ----
+  // The whole google-service-account.json content, pasted as one environment variable.
+  googleServiceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
+  // The whole data/profile.json content (what GIA read from your resume), pasted the same way.
+  resumeProfileJson: process.env.RESUME_PROFILE_JSON || '',
+  // Where GIA saves its small working files. On Vercel only /tmp can be written (and it is temporary).
+  dataDir: process.env.VERCEL ? '/tmp' : 'data',
+
   // ---- Job agent ----
   // .pdf, .txt or .md; read only, never changed. Default: the first such file in src/Resume.
   resumeFile: process.env.RESUME_FILE || findResume('src/Resume') || 'resume.pdf',

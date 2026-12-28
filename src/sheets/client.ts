@@ -4,6 +4,10 @@ import { auth, sheets } from '@googleapis/sheets';
 import { config } from '../config';
 
 function loadServiceAccount() {
+  if (config.googleServiceAccountJson) {
+    const key = JSON.parse(config.googleServiceAccountJson);
+    return { client_email: key.client_email as string, private_key: key.private_key as string };
+  }
   const file = path.resolve(config.googleServiceAccountFile);
   if (!fs.existsSync(file)) {
     throw new Error(

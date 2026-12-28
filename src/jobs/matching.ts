@@ -59,9 +59,11 @@ Scoring (be strict and honest; 85+ means the candidate could apply today with al
 - "matched_skills": required skills the candidate has. "missing_skills": required skills the candidate lacks.
 - "eligible_from_india": false only if the post clearly limits candidates to places that exclude India (e.g. "US residents only", "must be based in EU"). Otherwise true.`;
 
-export async function scoreJobs(jobs: Job[], profile: Profile): Promise<ScoredJob[]> {
+// deadline: no new batch starts after this time (ms); the rest (the weakest matches) are skipped.
+export async function scoreJobs(jobs: Job[], profile: Profile, deadline = Infinity): Promise<ScoredJob[]> {
   const scored: ScoredJob[] = [];
   for (let i = 0; i < jobs.length; i += BATCH_SIZE) {
+    if (Date.now() > deadline) break;
     const batch = jobs.slice(i, i + BATCH_SIZE);
     const posts = batch
       .map(

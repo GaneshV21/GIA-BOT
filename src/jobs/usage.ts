@@ -6,7 +6,7 @@ import { config } from '../config';
 // - JSearch (RapidAPI) reports it in the headers of every search reply; we save the latest numbers.
 // - SerpApi has a free account endpoint (doesn't use a search), so we ask it live.
 
-const FILE = path.resolve('data', 'api-usage.json');
+const FILE = path.resolve(config.dataDir, 'api-usage.json');
 
 interface JSearchUsage {
   limit: number;
