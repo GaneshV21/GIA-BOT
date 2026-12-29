@@ -40,7 +40,7 @@ export const TABS = {
 const HEADERS: Record<string, string[]> = {
   [TABS.expenses]: ['Date', 'Type', 'Item', 'Category', 'Amount', 'Deleted', 'Added At'],
   [TABS.reminders]: ['Title', 'Date', 'Repeat Yearly', 'Notes', 'Added At'],
-  [TABS.searches]: ['Date', 'Time', 'JSearch', 'SerpApi', 'Remotive', 'Total Fetched', 'New', 'Checked by Gemini', 'Matched', 'Added'],
+  [TABS.searches]: ['Date', 'Time', 'JSearch', 'SerpApi', 'Remotive', 'Total Fetched', 'New', 'Checked by Gemini', 'Matched', 'Added', 'Next Pages'],
   [TABS.jobs]: [
     'Date',
     'Company',

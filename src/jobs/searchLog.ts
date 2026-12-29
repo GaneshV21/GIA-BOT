@@ -1,8 +1,10 @@
 import { api, ensureSheetSetup, nowIST, spreadsheetId, TABS, toDay } from '../sheets/client';
+import type { NextPages } from './sources';
 
 // One row per job search in the "Searches" tab, so the counts survive between runs
 // (on Vercel the 6 AM search and the 8 AM PDF are separate runs).
 // Columns: A Date | B Time | C JSearch | D SerpApi | E Remotive | F Total | G New | H Checked | I Matched | J Added
+//          K Next Pages (where each search stopped, so the next search today goes to the next pages)
 
 export interface SearchCounts {
   jsearch: number;
@@ -15,15 +17,15 @@ export interface SearchCounts {
   added: number; // saved to the Jobs tab (top N)
 }
 
-export async function logSearch(day: string, c: SearchCounts): Promise<void> {
+export async function logSearch(day: string, c: SearchCounts, next: NextPages = {}): Promise<void> {
   const append = () =>
     api.spreadsheets.values.append({
       spreadsheetId,
-      range: `${TABS.searches}!A:J`,
+      range: `${TABS.searches}!A:K`,
       valueInputOption: 'RAW',
       insertDataOption: 'INSERT_ROWS',
       requestBody: {
-        values: [[day, nowIST().slice(11, 16), c.jsearch, c.serpapi, c.remotive, c.total, c.fresh, c.checked, c.matched, c.added]],
+        values: [[day, nowIST().slice(11, 16), c.jsearch, c.serpapi, c.remotive, c.total, c.fresh, c.checked, c.matched, c.added, JSON.stringify(next)]],
       },
     });
   try {
@@ -31,6 +33,22 @@ export async function logSearch(day: string, c: SearchCounts): Promise<void> {
   } catch {
     await ensureSheetSetup(); // the tab doesn't exist yet: create it, then try again
     await append();
+  }
+}
+
+// Where the last search today stopped ({} if none today, so the search starts at page 1)
+export async function lastNextPages(day: string): Promise<NextPages> {
+  try {
+    const res = await api.spreadsheets.values.get({
+      spreadsheetId,
+      range: `${TABS.searches}!A2:K`,
+      valueRenderOption: 'UNFORMATTED_VALUE',
+    });
+    const rows = (res.data.values ?? []).filter((r) => toDay(r[0]) === day);
+    const saved = JSON.parse(String(rows.at(-1)?.[10] || '{}'));
+    return saved && typeof saved === 'object' ? saved : {};
+  } catch {
+    return {}; // no Searches tab yet, or nothing saved
   }
 }
 

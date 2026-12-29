@@ -3,7 +3,7 @@ import { addDays } from '../services/reminders';
 import { preFilter, scoreJobs, writeCoverLetter } from './matching';
 import { getProfile, searchRoles } from './profile';
 import { appendJobs, existingJobKeys } from './sheet';
-import { logSearch } from './searchLog';
+import { lastNextPages, logSearch } from './searchLog';
 import { fetchAllJobs } from './sources';
 import { setRunStatus, STALE_MS } from './status';
 
@@ -45,7 +45,10 @@ async function search(today: string): Promise<AgentResult> {
   const roles = searchRoles(profile);
   console.log('Job agent: searching for', roles.join(' | '));
 
-  const { jobs, notes } = await fetchAllJobs(roles);
+  // A second search today continues from the next pages, so it finds different jobs
+  const startAt = await lastNextPages(today);
+  const { jobs, notes, next } = await fetchAllJobs(roles, startAt);
+  if (Object.keys(startAt).length) notes.push('continued from the next pages');
   // Nothing came back and at least one site errored: the listing did not really run.
   if (!jobs.length && notes.some((n) => n.includes('failed') || n.includes('skipped'))) {
     throw new Error(`no job site answered (${notes.join(' · ')})`);
@@ -83,7 +86,7 @@ async function search(today: string): Promise<AgentResult> {
     checked: scored.length,
     matched: matched.length,
     added: best.length,
-  }).catch((err) => console.error('Saving search counts failed:', err));
+  }, next).catch((err) => console.error('Saving search counts failed:', err));
 
   console.log(`Job agent: ${jobs.length} fetched, ${candidates.length} scored, ${best.length} added`);
   return { added: best.length, fetched: jobs.length, scored: candidates.length, notes };

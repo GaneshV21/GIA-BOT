@@ -4,6 +4,7 @@ import type { Job } from './types';
 import { recordJSearchUsage } from './usage';
 
 export { jobKey } from './text';
+export type NextPages = Record<string, string>;
 
 // Job search APIs (no scraping of sites that forbid it).
 // Every field is read defensively: a source that changes its format gives fewer jobs, never a crash.
@@ -29,15 +30,16 @@ async function getJson(
 // ---------- JSearch (RapidAPI): Google Jobs results for India incl. LinkedIn, Naukri, Indeed, company sites ----------
 // Free plan: 200 requests/month. 2 searches per role, max 3 roles = 6/day (about 180/month).
 // Endpoint /search-v2 returns { data: { jobs: [...], cursor } }, 10 jobs per request.
-async function jsearch(query: string, extra: Record<string, string>): Promise<Job[]> {
+async function jsearch(query: string, extra: Record<string, string>, cursor?: string): Promise<{ jobs: Job[]; next?: string }> {
   const params = new URLSearchParams({ query, num_pages: '1', date_posted: 'week', ...extra });
+  if (cursor) params.set('cursor', cursor);
   const data = await getJson(
     `https://jsearch.p.rapidapi.com/search-v2?${params}`,
     { 'X-RapidAPI-Key': config.rapidApiKey, 'X-RapidAPI-Host': 'jsearch.p.rapidapi.com' },
     recordJSearchUsage
   );
   const list = Array.isArray(data?.data?.jobs) ? data.data.jobs : Array.isArray(data?.data) ? data.data : [];
-  return list.map((j: any): Job => {
+  const jobs = list.map((j: any): Job => {
     const location =
       j.job_location ||
       [j.job_city, j.job_state, j.job_country].filter(Boolean).join(', ') ||
@@ -55,11 +57,12 @@ async function jsearch(query: string, extra: Record<string, string>): Promise<Jo
       description: htmlToText(j.job_description ?? ''),
     };
   });
+  return { jobs, next: data?.data?.cursor || undefined };
 }
 
 // India focus: per role, one search for jobs in India and one for remote jobs in India.
 // One failed request (e.g. limit reached) only skips that search.
-async function fromJSearch(roles: string[]): Promise<Job[]> {
+async function fromJSearch(roles: string[], from: NextPages, next: NextPages): Promise<Job[]> {
   if (!config.rapidApiKey) return [];
   const jobs: Job[] = [];
   let failures = 0;
@@ -71,7 +74,9 @@ async function fromJSearch(roles: string[]): Promise<Job[]> {
   ]);
   for (const s of searches) {
     try {
-      jobs.push(...(await jsearch(s.query, s.extra)));
+      const res = await jsearch(s.query, s.extra, from[`js:${s.query}`]);
+      jobs.push(...res.jobs);
+      if (res.next) next[`js:${s.query}`] = res.next;
     } catch (err) {
       failures++;
       lastError = err;
@@ -134,16 +139,20 @@ async function serpApiPage(query: string, pageToken?: string): Promise<{ jobs: J
   return { jobs, next: data?.serpapi_pagination?.next_page_token };
 }
 
-async function fromSerpApi(roles: string[]): Promise<Job[]> {
+async function fromSerpApi(roles: string[], from: NextPages, next: NextPages): Promise<Job[]> {
   if (!config.serpApiKey) return [];
   const jobs: Job[] = [];
   let failures = 0;
   let lastError: unknown;
   for (const role of roles) {
     try {
-      const page1 = await serpApiPage(role);
-      jobs.push(...page1.jobs);
-      if (page1.next) jobs.push(...(await serpApiPage(role, page1.next)).jobs);
+      // Two pages, starting where the last search today stopped (page 1 if none)
+      const first = await serpApiPage(role, from[`serp:${role}`]);
+      jobs.push(...first.jobs);
+      const second = first.next ? await serpApiPage(role, first.next) : undefined;
+      if (second) jobs.push(...second.jobs);
+      const after = second ? second.next : first.next;
+      if (after) next[`serp:${role}`] = after;
     } catch (err) {
       failures++;
       lastError = err;
@@ -182,9 +191,13 @@ async function fromRemotive(): Promise<Job[]> {
 }
 
 // Collects from every source. A failing source is reported and skipped.
-export async function fetchAllJobs(roles: string[]): Promise<{ jobs: Job[]; notes: string[] }> {
+export async function fetchAllJobs(
+  roles: string[],
+  from: NextPages = {}
+): Promise<{ jobs: Job[]; notes: string[]; next: NextPages }> {
   const notes: string[] = [];
-  const results = await Promise.allSettled([fromJSearch(roles), fromSerpApi(roles), fromRemotive()]);
+  const next: NextPages = {};
+  const results = await Promise.allSettled([fromJSearch(roles, from, next), fromSerpApi(roles, from, next), fromRemotive()]);
   const names = ['JSearch', 'SerpApi', 'Remotive'];
   const jobs: Job[] = [];
   results.forEach((r, i) => {
@@ -198,5 +211,5 @@ export async function fetchAllJobs(roles: string[]): Promise<{ jobs: Job[]; note
   });
   if (!config.rapidApiKey) notes.push('JSearch skipped: no RAPIDAPI_KEY');
   if (!config.serpApiKey) notes.push('SerpApi skipped: no SERPAPI_KEY');
-  return { jobs, notes };
+  return { jobs, notes, next };
 }
