@@ -34,11 +34,13 @@ export const TABS = {
   settings: 'Settings',
   reminders: 'Reminders',
   jobs: 'Jobs',
+  searches: 'Searches', // one row per job search: how many jobs each API gave, how many matched
 } as const;
 
 const HEADERS: Record<string, string[]> = {
   [TABS.expenses]: ['Date', 'Type', 'Item', 'Category', 'Amount', 'Deleted', 'Added At'],
   [TABS.reminders]: ['Title', 'Date', 'Repeat Yearly', 'Notes', 'Added At'],
+  [TABS.searches]: ['Date', 'Time', 'JSearch', 'SerpApi', 'Remotive', 'Total Fetched', 'New', 'Checked by Gemini', 'Matched', 'Added'],
   [TABS.jobs]: [
     'Date',
     'Company',

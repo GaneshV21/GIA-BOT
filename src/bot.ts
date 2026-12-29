@@ -19,6 +19,7 @@ import { applyByNumbers, jobsSummaryText, PENDING_NOTE, pendingJobs, pendingJobs
 import { usageText } from './jobs/usage';
 import { buildJobsPdf } from './jobs/pdf';
 import { jobsForDay } from './jobs/sheet';
+import { searchSummary } from './jobs/searchLog';
 import { getRunStatus, noJobsReason } from './jobs/status';
 import { getProfile, searchRoles } from './jobs/profile';
 import { HELP_TEXT, MENU_COMMANDS } from './help';
@@ -203,15 +204,16 @@ const NO_PREVIEW = { link_preview_options: { is_disabled: true } };
 // clickable apply links and full cover letters. No PDF when there are no jobs that day.
 // With no jobs, it says why: search failed / still running / never ran / ran but nothing new.
 async function sendJobs(day: string) {
-  const jobs = await jobsForDay(day);
+  const [jobs, summary] = await Promise.all([jobsForDay(day), searchSummary(day, config.jobMinMatch)]);
   if (!jobs.length) {
     const usage = await usageText();
-    await bot.api.sendMessage(config.myId, noJobsReason(day) + (usage ? `\n\n${usage}` : ''), NO_PREVIEW);
+    const extra = [summary && `📊 ${summary}`, usage].filter(Boolean).join('\n\n');
+    await bot.api.sendMessage(config.myId, noJobsReason(day) + (extra ? `\n\n${extra}` : ''), NO_PREVIEW);
     return;
   }
   await bot.api.sendMessage(config.myId, await jobsSummaryText(day), NO_PREVIEW);
   const entries = jobs.map((j, i) => ({ n: i + 1, j }));
-  const pdf = await buildJobsPdf(day, entries, await usageText());
+  const pdf = await buildJobsPdf(day, entries, await usageText(), { summary });
   await bot.api.sendDocument(config.myId, new InputFile(pdf, `jobs-${day}.pdf`), {
     caption: `📄 ${jobs.length} jobs for ${day}: apply links + cover letters`,
   });

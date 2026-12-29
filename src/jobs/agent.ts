@@ -3,6 +3,7 @@ import { addDays } from '../services/reminders';
 import { preFilter, scoreJobs, writeCoverLetter } from './matching';
 import { getProfile, searchRoles } from './profile';
 import { appendJobs, existingJobKeys } from './sheet';
+import { logSearch } from './searchLog';
 import { fetchAllJobs } from './sources';
 import { setRunStatus } from './status';
 
@@ -61,10 +62,8 @@ async function search(today: string): Promise<AgentResult> {
 
   const candidates = preFilter([...unique.values()], profile, roles);
   const scored = await scoreJobs(candidates, profile, deadline - 90_000);
-  const best = scored
-    .filter((j) => j.eligibleFromIndia && j.matchPercent >= config.jobMinMatch)
-    .sort((a, b) => b.matchPercent - a.matchPercent)
-    .slice(0, config.jobTopN);
+  const matched = scored.filter((j) => j.eligibleFromIndia && j.matchPercent >= config.jobMinMatch);
+  const best = matched.sort((a, b) => b.matchPercent - a.matchPercent).slice(0, config.jobTopN);
 
   const withLetters = [];
   for (const job of best) {
@@ -72,6 +71,19 @@ async function search(today: string): Promise<AgentResult> {
     withLetters.push({ ...job, coverLetter: inTime ? await writeCoverLetter(job, profile) : '' });
   }
   await appendJobs(today, withLetters);
+
+  // Counts for the "Searches" tab and the PDF. A logging problem never fails the search.
+  const from = (source: string) => jobs.filter((j) => j.source === source).length;
+  await logSearch(today, {
+    jsearch: from('JSearch'),
+    serpapi: from('SerpApi'),
+    remotive: from('Remotive'),
+    total: jobs.length,
+    fresh: unique.size,
+    checked: scored.length,
+    matched: matched.length,
+    added: best.length,
+  }).catch((err) => console.error('Saving search counts failed:', err));
 
   console.log(`Job agent: ${jobs.length} fetched, ${candidates.length} scored, ${best.length} added`);
   return { added: best.length, fetched: jobs.length, scored: candidates.length, notes };

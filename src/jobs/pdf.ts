@@ -36,6 +36,7 @@ export interface NumberedJob {
 export interface JobsPdfOptions {
   title?: string; // default 'Job Matches'
   note?: string; // extra line under the title, e.g. the 8 PM nudge
+  summary?: string; // how many jobs each API gave and how many matched (from the Searches tab)
 }
 
 // entries: the jobs to include, each with its number in the day's full list, so the
@@ -63,6 +64,7 @@ export function buildJobsPdf(
       .fillColor(GREY)
       .text(`${prettyDay(day)}  |  ${entries.length} jobs  |  ${applied} applied`);
     if (opts.note) doc.moveDown(0.3).fillColor('#b42318').text(safe(opts.note)).fillColor(GREY);
+    if (opts.summary) doc.moveDown(0.3).font('Helvetica-Bold').fillColor('#000').text(safe(opts.summary)).font('Helvetica').fillColor(GREY);
     doc.moveDown(0.3).text('After applying, send /applied <number> in Telegram, e.g. /applied 1 3');
     doc.moveDown(1.2);
 
