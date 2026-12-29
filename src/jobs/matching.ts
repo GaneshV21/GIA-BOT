@@ -62,8 +62,12 @@ Scoring (be strict and honest; 85+ means the candidate could apply today with al
 // deadline: no new batch starts after this time (ms); the rest (the weakest matches) are skipped.
 export async function scoreJobs(jobs: Job[], profile: Profile, deadline = Infinity): Promise<ScoredJob[]> {
   const scored: ScoredJob[] = [];
+  let tried = 0;
+  let failed = 0;
+  let lastError: unknown;
   for (let i = 0; i < jobs.length; i += BATCH_SIZE) {
     if (Date.now() > deadline) break;
+    tried++;
     const batch = jobs.slice(i, i + BATCH_SIZE);
     const posts = batch
       .map(
@@ -82,6 +86,8 @@ export async function scoreJobs(jobs: Job[], profile: Profile, deadline = Infini
         SCORE_PROMPT
       );
     } catch (err) {
+      failed++;
+      lastError = err;
       console.error(`Scoring batch ${i / BATCH_SIZE + 1} skipped:`, (err as Error)?.message ?? err);
       continue;
     }
@@ -108,6 +114,15 @@ export async function scoreJobs(jobs: Job[], profile: Profile, deadline = Infini
         eligibleFromIndia: r.eligible_from_india !== false,
       });
     }
+  }
+  // Every batch failed (e.g. Gemini overloaded the whole time): say so, instead of "no matches".
+  if (tried > 0 && failed === tried) {
+    const status = (lastError as any)?.status ?? (lastError as any)?.code;
+    throw new Error(
+      status === 503 || status === 429
+        ? 'Gemini is busy right now, so no job could be checked. Try /jobsearch again in a while.'
+        : `Gemini could not check the jobs (${(lastError as Error)?.message ?? lastError})`
+    );
   }
   return scored;
 }

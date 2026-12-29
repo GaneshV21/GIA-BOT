@@ -5,7 +5,7 @@ import { getProfile, searchRoles } from './profile';
 import { appendJobs, existingJobKeys } from './sheet';
 import { logSearch } from './searchLog';
 import { fetchAllJobs } from './sources';
-import { setRunStatus } from './status';
+import { setRunStatus, STALE_MS } from './status';
 
 export interface AgentResult {
   added: number;
@@ -14,14 +14,14 @@ export interface AgentResult {
   notes: string[];
 }
 
-let running = false;
+let runningSince = 0; // 0 = not running
 
 // The daily job hunt:
 // search -> keep last 7 days, India or remote -> skip already-seen -> keyword pre-filter ->
 // Gemini match % -> keep >= JOB_MIN_MATCH and open to India -> top N -> cover letters -> Jobs tab.
 export async function runJobAgent(today: string): Promise<AgentResult> {
-  if (running) throw new Error('The job search is already running.');
-  running = true;
+  if (runningSince && Date.now() - runningSince < STALE_MS) throw new Error('The job search is already running.');
+  runningSince = Date.now();
   setRunStatus(today, { state: 'running' });
   try {
     const result = await search(today);
@@ -31,7 +31,7 @@ export async function runJobAgent(today: string): Promise<AgentResult> {
     setRunStatus(today, { state: 'failed', error: (err as Error)?.message ?? String(err) });
     throw err;
   } finally {
-    running = false;
+    runningSince = 0;
   }
 }
 

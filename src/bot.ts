@@ -20,7 +20,7 @@ import { usageText } from './jobs/usage';
 import { buildJobsPdf } from './jobs/pdf';
 import { jobsForDay } from './jobs/sheet';
 import { searchSummary } from './jobs/searchLog';
-import { getRunStatus, noJobsReason } from './jobs/status';
+import { getRunStatus, isRunning, noJobsReason } from './jobs/status';
 import { getProfile, searchRoles } from './jobs/profile';
 import { HELP_TEXT, MENU_COMMANDS } from './help';
 
@@ -161,7 +161,7 @@ async function jobSearch(force = false) {
   const status = getRunStatus(today);
   const say = (text: string) => bot.api.sendMessage(config.myId, text);
 
-  if (status?.state === 'running') {
+  if (isRunning(status)) {
     await say('⏳ Today\'s job search is already running. Ask again in a few minutes.');
     return;
   }

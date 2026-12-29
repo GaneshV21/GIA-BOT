@@ -7,6 +7,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // The free tier limits requests per minute. On a rate-limit or temporary server error,
 // wait and try again (30s, 60s, 90s) instead of failing the whole job run.
+// On Vercel a run is cut off at 5 minutes, so wait less there (10s, 20s) and give up sooner.
+const RETRY_WAIT_MS = process.env.VERCEL ? 10_000 : 30_000;
+const MAX_ATTEMPTS = process.env.VERCEL ? 3 : 4;
+
 async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -14,9 +18,9 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
     } catch (err: any) {
       const status = err?.status ?? err?.code;
       const retryable = status === 429 || status === 500 || status === 503;
-      if (!retryable || attempt >= 4) throw err;
-      console.warn(`Gemini busy (${status}), retrying in ${30 * attempt}s...`);
-      await sleep(30_000 * attempt);
+      if (!retryable || attempt >= MAX_ATTEMPTS) throw err;
+      console.warn(`Gemini busy (${status}), retrying in ${(RETRY_WAIT_MS * attempt) / 1000}s...`);
+      await sleep(RETRY_WAIT_MS * attempt);
     }
   }
 }

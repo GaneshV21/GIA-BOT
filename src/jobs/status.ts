@@ -25,6 +25,14 @@ function readAll(): Record<string, RunStatus> {
   }
 }
 
+// A run that was cut off (e.g. Vercel's 5-minute limit) never marks itself finished. After this
+// long, a "running" mark is treated as dead, so a new search can start.
+export const STALE_MS = process.env.VERCEL ? 6 * 60_000 : 20 * 60_000;
+
+export function isRunning(s: RunStatus | undefined): boolean {
+  return s?.state === 'running' && Date.now() - Date.parse(s.at) < STALE_MS;
+}
+
 export function getRunStatus(day: string): RunStatus | undefined {
   return readAll()[day];
 }
@@ -49,11 +57,11 @@ export function noJobsReason(day: string): string {
       `Send /jobsearch to run it now.`
     );
   }
-  if (s.state === 'running') return '⏳ Today\'s job search is still running. Send /jobs again in a few minutes.';
-  if (s.state === 'failed') {
+  if (isRunning(s)) return '⏳ Today\'s job search is still running. Send /jobs again in a few minutes.';
+  if (s.state === 'failed' || s.state === 'running') {
     return (
-      `⚠️ Today's job listing is not running: the job search failed.\n` +
-      `Reason: ${s.error ?? 'unknown'}\n` +
+      `⚠️ Today's job listing is not running: the job search ${s.state === 'failed' ? 'failed' : 'stopped halfway (time limit)'}.\n` +
+      (s.error ? `Reason: ${s.error}\n` : '') +
       `Send /jobsearch to try again.`
     );
   }
