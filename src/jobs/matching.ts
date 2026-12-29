@@ -73,10 +73,18 @@ export async function scoreJobs(jobs: Job[], profile: Profile, deadline = Infini
       )
       .join('\n\n');
 
-    const raw = await generateJson<any[]>(
-      [{ text: `CANDIDATE\n${profileBlock(profile)}\n\nJOB POSTS\n${posts}` }],
-      SCORE_PROMPT
-    );
+    // One bad batch (e.g. Gemini's answer still broken after a retry) skips only these 8 jobs,
+    // not the whole day's search.
+    let raw: any[];
+    try {
+      raw = await generateJson<any[]>(
+        [{ text: `CANDIDATE\n${profileBlock(profile)}\n\nJOB POSTS\n${posts}` }],
+        SCORE_PROMPT
+      );
+    } catch (err) {
+      console.error(`Scoring batch ${i / BATCH_SIZE + 1} skipped:`, (err as Error)?.message ?? err);
+      continue;
+    }
 
     for (const r of Array.isArray(raw) ? raw : []) {
       const job = batch[Number(r?.id)];

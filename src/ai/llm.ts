@@ -36,14 +36,23 @@ export async function generateText(
   });
 }
 
+// Gemini sometimes returns slightly broken JSON (e.g. a "-" with no number). Ask once more
+// before giving up; the second answer is almost always valid.
 export async function generateJson<T>(parts: Part[], systemInstruction: string): Promise<T> {
-  return withRetry(async () => {
-    const res = await ai.models.generateContent({
-      model: config.geminiModel,
-      contents: [{ role: 'user', parts }],
-      config: { systemInstruction, responseMimeType: 'application/json', temperature: 0 },
+  for (let attempt = 1; ; attempt++) {
+    const text = await withRetry(async () => {
+      const res = await ai.models.generateContent({
+        model: config.geminiModel,
+        contents: [{ role: 'user', parts }],
+        config: { systemInstruction, responseMimeType: 'application/json', temperature: 0 },
+      });
+      return (res.text ?? '').replace(/```json|```/g, '').trim();
     });
-    const cleaned = (res.text ?? '').replace(/```json|```/g, '').trim();
-    return JSON.parse(cleaned) as T;
-  });
+    try {
+      return JSON.parse(text) as T;
+    } catch (err) {
+      if (attempt >= 2) throw err;
+      console.warn(`Gemini sent invalid JSON (${(err as Error).message}), asking again...`);
+    }
+  }
 }
