@@ -1,4 +1,4 @@
-import { Bot, InputFile } from 'grammy';
+import { Bot, InlineKeyboard, InputFile } from 'grammy';
 import { config } from './config';
 import { ensureSheetSetup } from './sheets/client';
 import {
@@ -6,11 +6,13 @@ import {
   formatRupees,
   getBalance,
   parseAmount,
+  savePendingEntries,
   setOpeningBalance,
-  undoLast,
+  takePendingEntries,
+  type Ledger,
 } from './services/ledger';
-import { handleNaturalText, type Actions } from './services/assistant';
-import { todayIST, transcribeAudio } from './ai/gemini';
+import { balanceText, handleNaturalText, saveEntries, undoEntry, type Actions } from './services/assistant';
+import { todayIST, transcribeAudio, type ParsedEntry } from './ai/gemini';
 import cron from 'node-cron';
 import { buildReportPdf, getDayReport, previousDay } from './services/report';
 import { addDays, morningReminderText, prettyDay, upcomingReminders } from './services/reminders';
@@ -53,17 +55,51 @@ bot.command('setbalance', async (ctx) => {
   );
 });
 
-// /add 20000 plumber work
-bot.command('add', async (ctx) => {
-  const [amountText, ...rest] = ctx.match.trim().split(/\s+/);
-  const amount = parseAmount(amountText);
-  if (!amount) return ctx.reply('Usage: /add 20000 plumber work\nAll commands: /help');
-  const item = rest.join(' ') || 'misc';
-  await addTransaction('expense', amount, item);
-  const b = await getBalance();
-  return ctx.reply(
-    `Added expense ${formatRupees(amount)} - ${item}\nBalance in hand: ${formatRupees(b.balance)}`
+// "House or personal?" with two buttons. The entries wait in the sheet until a button is tapped.
+// before: text to show above the question (e.g. entries already saved from the same message).
+async function askLedger(entries: ParsedEntry[], before = '') {
+  const id = await savePendingEntries(entries);
+  const lines = entries.map((e) => `• ${formatRupees(e.amount)}  ${e.item}${e.date ? ` (${e.date})` : ''}`).join('\n');
+  const keyboard = new InlineKeyboard().text('🏠 House', `ledger:house:${id}`).text('👤 Personal', `ledger:personal:${id}`);
+  await bot.api.sendMessage(
+    config.myId,
+    `${before ? `${before}\n\n` : ''}Add ${entries.length > 1 ? 'these' : 'this'} to house or personal expenses?\n${lines}`,
+    { reply_markup: keyboard }
   );
+}
+
+async function askUndoLedger() {
+  const keyboard = new InlineKeyboard().text('🏠 House', 'undo:house').text('👤 Personal', 'undo:personal');
+  await bot.api.sendMessage(config.myId, 'Remove the last entry from house or personal expenses?', { reply_markup: keyboard });
+}
+
+// Button tapped: save the waiting entries to that list.
+bot.callbackQuery(/^ledger:(house|personal):(\w+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await ctx.editMessageReplyMarkup().catch(() => {}); // remove the buttons, so it can't be tapped twice
+  const entries = await takePendingEntries<ParsedEntry>(ctx.match[2]);
+  if (!entries) return ctx.reply('That question was already answered or replaced by a newer one, so nothing was added now.');
+  return ctx.reply(await saveEntries(entries, ctx.match[1] as Ledger));
+});
+
+bot.callbackQuery(/^undo:(house|personal)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  await ctx.editMessageReplyMarkup().catch(() => {});
+  return ctx.reply(await undoEntry(ctx.match[1] as Ledger));
+});
+
+// /add house 3000 cement · /add personal 500 lunch · /add 3000 cement (asks house or personal)
+bot.command('add', async (ctx) => {
+  const words = ctx.match.trim().split(/\s+/);
+  const first = (words[0] ?? '').toLowerCase();
+  const ledger: Ledger | null = first === 'house' || first === 'home' ? 'house' : first === 'personal' ? 'personal' : null;
+  if (ledger) words.shift();
+  const [amountText, ...rest] = words;
+  const amount = parseAmount(amountText);
+  if (!amount) return ctx.reply('Usage: /add house 3000 cement, /add personal 500 lunch, or /add 3000 cement\nAll commands: /help');
+  const entry: ParsedEntry = { type: 'expense', amount, item: rest.join(' ') || 'misc', category: 'other', date: null, ledger };
+  if (!ledger) return askLedger([entry]);
+  return ctx.reply(await saveEntries([entry]));
 });
 
 // /income 100000 bank
@@ -79,24 +115,14 @@ bot.command('income', async (ctx) => {
   );
 });
 
-bot.command('balance', async (ctx) => {
-  const b = await getBalance();
-  return ctx.reply(
-    `Opening: ${formatRupees(b.opening)}\n` +
-      `Income: ${formatRupees(b.income)}\n` +
-      `Spent: ${formatRupees(b.expense)}\n` +
-      `Balance in hand: ${formatRupees(b.balance)}`
-  );
-});
+bot.command('balance', async (ctx) => ctx.reply(await balanceText()));
 
+// /undo house · /undo personal · /undo (asks which)
 bot.command('undo', async (ctx) => {
-  const removed = await undoLast();
-  if (!removed) return ctx.reply('Nothing to undo.');
-  const b = await getBalance();
-  return ctx.reply(
-    `Removed ${removed.type} ${formatRupees(removed.amount)} - ${removed.item}\n` +
-      `Balance in hand: ${formatRupees(b.balance)}`
-  );
+  const arg = ctx.match.trim().toLowerCase();
+  if (arg === 'house' || arg === 'home') return ctx.reply(await undoEntry('house'));
+  if (arg === 'personal') return ctx.reply(await undoEntry('personal'));
+  return askUndoLedger();
 });
 
 // Builds the PDF for one day and sends it to Ganesh.
@@ -106,8 +132,8 @@ async function sendDailyReport(day: string, morning = false) {
   const pdf = await buildReportPdf(report);
   const caption =
     `${morning ? 'Good morning Ganesh! ' : ''}Report for ${day}\n` +
-    `Spent: ${formatRupees(report.spent)}\n` +
-    `Balance in hand: ${formatRupees(report.closingInHand)}`;
+    `👤 Personal spent: ${formatRupees(report.spent)} · balance in hand: ${formatRupees(report.closingInHand)}\n` +
+    `🏠 House spent: ${formatRupees(report.house.spent)} · total so far: ${formatRupees(report.house.totalSpent)}`;
   await bot.api.sendDocument(config.myId, new InputFile(pdf, `expense-report-${day}.pdf`), {
     caption,
   });
@@ -276,6 +302,8 @@ const actions: Actions = {
   sendJobs,
   sendPendingJobs,
   jobSearch,
+  askLedger,
+  askUndoLedger,
 };
 
 // Plain typed message, e.g. "gave 20000 for plumber and 250 for tea"

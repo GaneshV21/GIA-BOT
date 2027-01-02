@@ -1,5 +1,17 @@
-import { parseMessage, todayIST } from '../ai/gemini';
-import { addTransaction, formatRupees, getBalance, totalByItem, undoLast } from './ledger';
+import { parseMessage, todayIST, type ParsedEntry } from '../ai/gemini';
+import {
+  addHouseExpense,
+  addTransaction,
+  formatRupees,
+  getBalance,
+  houseTotalByItem,
+  readHouseRows,
+  sumAmounts,
+  totalByItem,
+  undoLast,
+  undoLastHouse,
+  type Ledger,
+} from './ledger';
 import {
   addDays,
   addReminder,
@@ -18,6 +30,65 @@ export interface Actions {
   sendJobs: (day: string) => Promise<void>; // job list + PDF for a day
   sendPendingJobs: (day: string) => Promise<boolean>; // not-applied jobs + PDF; false if no jobs that day
   jobSearch: (force: boolean) => Promise<void>; // run today's search (or resend if already done)
+  askLedger: (entries: ParsedEntry[], before: string) => Promise<void>; // "House or personal?" buttons
+  askUndoLedger: () => Promise<void>; // "Undo from house or personal?" buttons
+}
+
+// Saves entries to the house or personal list and returns the reply.
+// ledger: the list you picked with a button; otherwise each entry's own ledger.
+export async function saveEntries(entries: ParsedEntry[], ledger?: Ledger): Promise<string> {
+  const list = entries.map((e) => ({ ...e, ledger: e.type === 'income' ? 'personal' : ledger ?? e.ledger ?? 'personal' }));
+  for (const e of list) {
+    if (e.ledger === 'house') await addHouseExpense(e.amount, e.item, e.date);
+    else await addTransaction(e.type, e.amount, e.item, e.category, e.date);
+  }
+  const lines = list.map(
+    (e) =>
+      `• ${e.type === 'income' ? '+' : '-'} ${formatRupees(e.amount)}  ${e.item}${e.date ? ` (${e.date})` : ''}` +
+      `  ${e.ledger === 'house' ? '🏠 house' : '👤 personal'}`
+  );
+  const spent = sumAmounts(list.filter((e) => e.type === 'expense'));
+  const received = sumAmounts(list.filter((e) => e.type === 'income'));
+
+  let reply = `OK Ganesh, noted:\n${lines.join('\n')}\n\n`;
+  if (spent) reply += `Your expenses this time: ${formatRupees(spent)}\n`;
+  if (received) reply += `Money received this time: ${formatRupees(received)}\n`;
+  if (list.some((e) => e.ledger === 'personal')) {
+    reply += `Personal balance in hand now: ${formatRupees((await getBalance()).balance)}\n`;
+  }
+  if (list.some((e) => e.ledger === 'house')) {
+    reply += `House expenses so far: ${formatRupees(sumAmounts(await readHouseRows()))}\n`;
+  }
+  return reply + `\nI'll send the PDF report tomorrow morning.`;
+}
+
+// Personal: opening, income, spent, balance. House: total spent so far.
+export async function balanceText(): Promise<string> {
+  const [b, house] = await Promise.all([getBalance(), readHouseRows()]);
+  return (
+    `👤 Personal\n` +
+    `Opening: ${formatRupees(b.opening)}\n` +
+    `Income: ${formatRupees(b.income)}\n` +
+    `Spent: ${formatRupees(b.expense)}\n` +
+    `Balance in hand: ${formatRupees(b.balance)}\n\n` +
+    `🏠 House\nSpent so far: ${formatRupees(sumAmounts(house))} (${house.length} entries)`
+  );
+}
+
+// Removes the last entry from one list. For house, only entries GIA added can be removed.
+export async function undoEntry(ledger: Ledger): Promise<string> {
+  if (ledger === 'house') {
+    const r = await undoLastHouse();
+    if (!r) return 'Nothing to undo in house expenses. I only remove entries I added; rows you typed in the sheet are never touched.';
+    return `Removed house expense ${formatRupees(r.amount)} - ${r.item} (${r.date})\nHouse expenses so far: ${formatRupees(sumAmounts(await readHouseRows()))}`;
+  }
+  const removed = await undoLast();
+  if (!removed) return 'Nothing to undo in personal expenses.';
+  const b = await getBalance();
+  return (
+    `Removed personal ${removed.type} ${formatRupees(removed.amount)} - ${removed.item}\n` +
+    `Balance in hand: ${formatRupees(b.balance)}`
+  );
 }
 
 // Returns the reply text, or null when the action already sent everything.
@@ -110,54 +181,36 @@ export async function handleNaturalText(text: string, actions: Actions): Promise
         return parsed.clarification ?? "I couldn't find an amount. Please say it again with the amount.";
       }
 
-      for (const e of parsed.entries) {
-        await addTransaction(e.type, e.amount, e.item, e.category, e.date);
+      // Entries where you didn't say house or personal wait for a button tap.
+      const ready = parsed.entries.filter((e) => e.ledger);
+      const unsure = parsed.entries.filter((e) => !e.ledger);
+      let reply = ready.length ? await saveEntries(ready) : '';
+      if (parsed.clarification) reply += `${reply ? '\n\n' : ''}Also: ${parsed.clarification}`;
+      if (unsure.length) {
+        await actions.askLedger(unsure, reply);
+        return null;
       }
-
-      const lines = parsed.entries.map(
-        (e) => `• ${e.type === 'income' ? '+' : '-'} ${formatRupees(e.amount)}  ${e.item}${e.date ? ` (${e.date})` : ''}`
-      );
-      const spent = parsed.entries
-        .filter((e) => e.type === 'expense')
-        .reduce((sum, e) => sum + e.amount, 0);
-      const received = parsed.entries
-        .filter((e) => e.type === 'income')
-        .reduce((sum, e) => sum + e.amount, 0);
-      const b = await getBalance();
-
-      let reply = `OK Ganesh, noted:\n${lines.join('\n')}\n\n`;
-      if (spent) reply += `Your expenses this time: ${formatRupees(spent)}\n`;
-      if (received) reply += `Money received this time: ${formatRupees(received)}\n`;
-      reply += `Balance in hand now: ${formatRupees(b.balance)}\n\nI'll send the PDF report tomorrow morning.`;
-      if (parsed.clarification) reply += `\n\nAlso: ${parsed.clarification}`;
       return reply;
     }
 
-    case 'get_balance': {
-      const b = await getBalance();
-      return (
-        `Opening: ${formatRupees(b.opening)}\n` +
-        `Income: ${formatRupees(b.income)}\n` +
-        `Spent: ${formatRupees(b.expense)}\n` +
-        `Balance in hand: ${formatRupees(b.balance)}`
-      );
-    }
+    case 'get_balance':
+      return balanceText();
 
     case 'total_by_item': {
       if (!parsed.itemQuery) return 'Which item do you want the total for?';
-      const t = await totalByItem(parsed.itemQuery);
-      if (t.count === 0) return `No expenses found for "${parsed.itemQuery}".`;
-      return `Total spent on "${parsed.itemQuery}": ${formatRupees(t.total)} (${t.count} entries)`;
+      const [p, h] = await Promise.all([totalByItem(parsed.itemQuery), houseTotalByItem(parsed.itemQuery)]);
+      if (p.count + h.count === 0) return `No expenses found for "${parsed.itemQuery}".`;
+      return (
+        `Total spent on "${parsed.itemQuery}": ${formatRupees(p.total + h.total)}\n` +
+        `🏠 House: ${formatRupees(h.total)} (${h.count} entries)\n` +
+        `👤 Personal: ${formatRupees(p.total)} (${p.count} entries)`
+      );
     }
 
     case 'undo': {
-      const removed = await undoLast();
-      if (!removed) return 'Nothing to undo.';
-      const b = await getBalance();
-      return (
-        `Removed ${removed.type} ${formatRupees(removed.amount)} - ${removed.item}\n` +
-        `Balance in hand: ${formatRupees(b.balance)}`
-      );
+      if (parsed.undoLedger) return undoEntry(parsed.undoLedger);
+      await actions.askUndoLedger();
+      return null;
     }
 
     default:

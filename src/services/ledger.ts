@@ -1,5 +1,6 @@
 import {
   api,
+  getSheetId,
   nowIST,
   OPENING_BALANCE_CELL,
   spreadsheetId,
@@ -147,4 +148,120 @@ export async function undoLast(): Promise<ExpenseRow | null> {
     requestBody: { values: [[true]] },
   });
   return { ...last, deleted: true };
+}
+
+// ---------- House expenses: the "HouseExpenses" tab (your own layout) ----------
+// Columns: A Date (DD.MM.YYYY, as you type it) | B Reason | C Amount | D Added by GIA (time)
+// GIA only ADDS rows here. It never edits your rows; undo removes only a row GIA added itself
+// (those have column D filled; rows you typed have it empty).
+
+export type Ledger = 'personal' | 'house';
+
+export interface HouseRow {
+  rowNumber: number;
+  date: string; // YYYY-MM-DD
+  item: string;
+  amount: number;
+  addedAt: string; // '' for rows you typed yourself
+}
+
+// "21.06.2026", "02.09.2026 " or "02.12.2026`" -> "2026-06-21". A real date cell (number) works too.
+function houseDay(value: unknown): string {
+  if (typeof value === 'number') return toDay(value);
+  const m = String(value ?? '').match(/(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : toDay(value);
+}
+
+export async function readHouseRows(): Promise<HouseRow[]> {
+  const res = await api.spreadsheets.values.get({
+    spreadsheetId,
+    range: `${TABS.house}!A2:D`,
+    valueRenderOption: 'UNFORMATTED_VALUE',
+  });
+  const rows: HouseRow[] = [];
+  (res.data.values ?? []).forEach((r, i) => {
+    const text = String(r[2] ?? '').replace(/,/g, '').trim();
+    const amount = Number(text);
+    if (!text || !Number.isFinite(amount)) return; // skip blank/bad rows
+    rows.push({
+      rowNumber: i + 2,
+      date: houseDay(r[0]),
+      item: String(r[1] ?? '').trim(),
+      amount,
+      addedAt: String(r[3] ?? '').trim(),
+    });
+  });
+  return rows;
+}
+
+// date: "YYYY-MM-DD" or null for today. Written as DD.MM.YYYY like your own rows.
+export async function addHouseExpense(amount: number, item: string, date: string | null = null): Promise<void> {
+  const d = date ?? todayIST();
+  await api.spreadsheets.values.append({
+    spreadsheetId,
+    range: `${TABS.house}!A:D`,
+    valueInputOption: 'RAW',
+    insertDataOption: 'INSERT_ROWS',
+    requestBody: { values: [[`${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`, item, amount, nowIST()]] },
+  });
+}
+
+export function sumAmounts(rows: { amount: number }[]): number {
+  return rows.reduce((s, r) => s + r.amount, 0);
+}
+
+// Total spent on house items containing a word, e.g. "cement".
+export async function houseTotalByItem(query: string) {
+  const q = query.toLowerCase();
+  const matches = (await readHouseRows()).filter((r) => r.item.toLowerCase().includes(q));
+  return { total: sumAmounts(matches), count: matches.length };
+}
+
+// Removes the last row GIA added to HouseExpenses. Rows you typed are never touched.
+export async function undoLastHouse(): Promise<HouseRow | null> {
+  const mine = (await readHouseRows()).filter((r) => r.addedAt);
+  if (!mine.length) return null;
+  const last = mine.reduce((a, b) =>
+    b.addedAt > a.addedAt || (b.addedAt === a.addedAt && b.rowNumber > a.rowNumber) ? b : a
+  );
+  const sheetId = await getSheetId(TABS.house);
+  await api.spreadsheets.batchUpdate({
+    spreadsheetId,
+    requestBody: {
+      requests: [
+        { deleteDimension: { range: { sheetId, dimension: 'ROWS', startIndex: last.rowNumber - 1, endIndex: last.rowNumber } } },
+      ],
+    },
+  });
+  return last;
+}
+
+// ---------- "House or personal?" question ----------
+// When you don't say which list, the entries wait in Settings!A4:B4 until you tap a button.
+// Saved in the sheet (not in memory) because on Vercel every message is a separate run.
+const PENDING = `${TABS.settings}!A4:B4`;
+
+export async function savePendingEntries(entries: unknown[]): Promise<string> {
+  const id = Date.now().toString(36);
+  await api.spreadsheets.values.update({
+    spreadsheetId,
+    range: PENDING,
+    valueInputOption: 'RAW',
+    requestBody: { values: [['Waiting: house or personal?', JSON.stringify({ id, entries })]] },
+  });
+  return id;
+}
+
+// The waiting entries for this button, or null if a newer question replaced them / already saved.
+export async function takePendingEntries<T>(id: string): Promise<T[] | null> {
+  const res = await api.spreadsheets.values.get({ spreadsheetId, range: PENDING });
+  let saved: any;
+  try {
+    saved = JSON.parse(String(res.data.values?.[0]?.[1] ?? ''));
+  } catch {
+    return null;
+  }
+  if (saved?.id !== id || !Array.isArray(saved.entries)) return null;
+  await api.spreadsheets.values.clear({ spreadsheetId, range: PENDING });
+  return saved.entries as T[];
 }

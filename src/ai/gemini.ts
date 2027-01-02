@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { config } from '../config';
+import type { Ledger } from '../services/ledger';
 
 const ai = new GoogleGenAI({ apiKey: config.geminiApiKey });
 
@@ -31,6 +32,7 @@ export interface ParsedEntry {
   amount: number; // whole rupees
   category: string;
   date: string | null; // YYYY-MM-DD or null (= today)
+  ledger: Ledger | null; // house or personal; null = you didn't say (GIA asks)
 }
 
 export interface ParsedMessage {
@@ -46,6 +48,7 @@ export interface ParsedMessage {
   appliedRole: string | null; // only for mark_applied
   jobsDate: string | null; // YYYY-MM-DD, only for get_jobs
   searchAgain: boolean; // only for search_jobs: user wants a fresh search even if it already ran
+  undoLedger: Ledger | null; // only for undo: which list; null = not said (GIA asks)
   clarification: string | null;
 }
 
@@ -85,7 +88,7 @@ JSON format:
 {
   "intent": "add_entries" | "get_balance" | "total_by_item" | "undo" | "get_report" | "add_reminder" | "list_reminders" | "delete_reminder" | "mark_applied" | "get_jobs" | "get_pending_jobs" | "search_jobs" | "unknown",
   "entries": [
-    { "type": "expense" | "income", "item": string, "amount": integer, "category": string, "date": "YYYY-MM-DD" | null }
+    { "type": "expense" | "income", "item": string, "amount": integer, "category": string, "date": "YYYY-MM-DD" | null, "ledger": "house" | "personal" | null }
   ],
   "item_query": string | null,
   "report_date": "YYYY-MM-DD" | null,
@@ -97,6 +100,7 @@ JSON format:
   "applied_role": string | null,
   "jobs_date": "YYYY-MM-DD" | null,
   "search_again": boolean,
+  "undo_ledger": "house" | "personal" | null,
   "clarification": string | null
 }
 
@@ -106,10 +110,11 @@ Rules:
 - One entry per payment. "item" is a short phrase like "plumber work" or "tea and coffee".
 - category must be one of: labour, material, food, transport, utilities, other.
 - date: today's date is ${today}. Use YYYY-MM-DD only if the user says a day (yesterday, a specific date). Otherwise null.
+- ledger: the user keeps two expense lists. "house" ONLY if the user clearly says it is a house expense (e.g. "house", "home", "house expense", "veedu", "veetu", "veetuku"). "personal" ONLY if the user says the word "personal" (or "sontha"). "my expenses", "my expense", "expenses" or nothing at all do NOT tell the list: then ledger must be null, so GIA can ask. Never guess it from the item. Income is always "personal".
 - intent "add_entries" when the user reports money given or received.
 - intent "get_balance" when the user asks the balance or money in hand.
 - intent "total_by_item" when the user asks how much was spent on something. Put that thing in "item_query".
-- intent "undo" when the user wants to remove or cancel the last entry.
+- intent "undo" when the user wants to remove or cancel the last entry. "undo_ledger" = "house" or "personal" only if the user says which list, else null.
 - intent "get_report" when the user asks for an EXPENSE report, PDF, statement or summary of a day. Put that day in "report_date" as YYYY-MM-DD ("today" = ${today}, "yesterday" = the day before). If no day is said, use ${today}.
 - intent "add_reminder" when the user asks to remember or be reminded of a date or event (birthday, anniversary, bill, appointment). Fill "reminder":
   - "title": short, in the user's words, e.g. "Mother's birthday", "Pay EB bill".
@@ -129,7 +134,13 @@ Rules:
 - "entries" must be [] unless intent is "add_entries".
 
 Example input: "today I gave 20000 for plumber work and 250 for tea and coffee"
-Example output: {"intent":"add_entries","entries":[{"type":"expense","item":"plumber work","amount":20000,"category":"labour","date":null},{"type":"expense","item":"tea and coffee","amount":250,"category":"food","date":null}],"item_query":null,"report_date":null,"reminder":null,"reminder_query":null,"list_until":null,"clarification":null}
+Example output: {"intent":"add_entries","entries":[{"type":"expense","item":"plumber work","amount":20000,"category":"labour","date":null,"ledger":null},{"type":"expense","item":"tea and coffee","amount":250,"category":"food","date":null,"ledger":null}],"item_query":null,"report_date":null,"reminder":null,"reminder_query":null,"list_until":null,"clarification":null}
+
+Example input: "add the 3000 in my expenses"
+Example output: {"intent":"add_entries","entries":[{"type":"expense","item":"misc","amount":3000,"category":"other","date":null,"ledger":null}],"item_query":null,"report_date":null,"reminder":null,"reminder_query":null,"list_until":null,"clarification":null}
+
+Example input: "add 32000 for cement in house expenses"
+Example output: {"intent":"add_entries","entries":[{"type":"expense","item":"cement","amount":32000,"category":"material","date":null,"ledger":"house"}],"item_query":null,"report_date":null,"reminder":null,"reminder_query":null,"list_until":null,"clarification":null}
 
 Example input: "remind me 3rd March is my mother's birthday"
 Example output: {"intent":"add_reminder","entries":[],"item_query":null,"report_date":null,"reminder":{"title":"Mother's birthday","date":"${nextMarch3(today)}","repeat_yearly":true,"notes":""},"reminder_query":null,"list_until":null,"clarification":null}`;
@@ -150,6 +161,7 @@ function sanitize(raw: any): ParsedMessage {
         amount,
         category: String(e?.category ?? '').trim() || 'other',
         date: /^\d{4}-\d{2}-\d{2}$/.test(String(e?.date ?? '')) ? String(e.date) : null,
+        ledger: e.type === 'income' ? 'personal' : e?.ledger === 'house' || e?.ledger === 'personal' ? e.ledger : null,
       });
     }
   }
@@ -198,6 +210,7 @@ function sanitize(raw: any): ParsedMessage {
     appliedRole: intent === 'mark_applied' ? text(raw?.applied_role) : null,
     jobsDate: intent === 'get_jobs' && DAY_RE.test(String(raw?.jobs_date ?? '')) ? String(raw.jobs_date) : null,
     searchAgain: intent === 'search_jobs' && raw?.search_again === true,
+    undoLedger: intent === 'undo' && (raw?.undo_ledger === 'house' || raw?.undo_ledger === 'personal') ? raw.undo_ledger : null,
     clarification,
   };
 }

@@ -1,5 +1,5 @@
 import PDFDocument from 'pdfkit';
-import { getOpeningBalance, readExpenseRows } from './ledger';
+import { getOpeningBalance, readExpenseRows, readHouseRows, sumAmounts } from './ledger';
 
 // PDFKit's built-in font has no ₹ glyph, so the PDF uses "Rs."
 function rs(n: number): string {
@@ -20,10 +20,15 @@ export interface DayReport {
   spent: number;
   received: number;
   closingInHand: number; // balance at the end of the day
+  house: {
+    entries: { item: string; amount: number }[]; // that day's rows from the HouseExpenses tab
+    spent: number;
+    totalSpent: number; // all house expenses up to the end of that day
+  };
 }
 
 export async function getDayReport(day: string): Promise<DayReport> {
-  const [opening, rows] = await Promise.all([getOpeningBalance(), readExpenseRows()]);
+  const [opening, rows, houseRows] = await Promise.all([getOpeningBalance(), readExpenseRows(), readHouseRows()]);
   const live = rows.filter((r) => !r.deleted);
 
   // Money in hand at the start of the day = opening + everything before that day.
@@ -45,7 +50,14 @@ export async function getDayReport(day: string): Promise<DayReport> {
   const spent = entries.filter((e) => e.type === 'expense').reduce((s, e) => s + e.amount, 0);
   const received = entries.filter((e) => e.type === 'income').reduce((s, e) => s + e.amount, 0);
 
-  return { day, entries, openingInHand, spent, received, closingInHand: openingInHand + received - spent };
+  const houseToday = houseRows.filter((h) => h.date === day).map((h) => ({ item: h.item, amount: h.amount }));
+  const house = {
+    entries: houseToday,
+    spent: sumAmounts(houseToday),
+    totalSpent: sumAmounts(houseRows.filter((h) => h.date <= day)),
+  };
+
+  return { day, entries, openingInHand, spent, received, closingInHand: openingInHand + received - spent, house };
 }
 
 export function buildReportPdf(r: DayReport): Promise<Buffer> {
@@ -64,9 +76,11 @@ export function buildReportPdf(r: DayReport): Promise<Buffer> {
       timeZone: 'Asia/Kolkata',
     });
 
-    doc.fontSize(20).font('Helvetica-Bold').text('House Expense Report');
+    doc.fontSize(20).font('Helvetica-Bold').text('Daily Expense Report');
     doc.fontSize(12).font('Helvetica').fillColor('#555').text(prettyDate);
     doc.moveDown(1.5).fillColor('#000');
+    doc.fontSize(14).font('Helvetica-Bold').text('Personal (Ganesh)');
+    doc.moveDown(0.5);
 
     // Table
     const x = { no: 50, item: 80, cat: 300, type: 390, amt: 450 };
@@ -120,6 +134,49 @@ export function buildReportPdf(r: DayReport): Promise<Buffer> {
     line('Spent', '- ' + rs(r.spent));
     y += 4;
     line('Balance in hand', rs(r.closingInHand), true);
+
+    // ---------- House (HouseExpenses tab) ----------
+    y += 24;
+    if (y > 660) {
+      doc.addPage();
+      y = 50;
+    }
+    doc.fillColor('#000').font('Helvetica-Bold').fontSize(14).text('House', 50, y);
+    y += 26;
+    const houseHeader = (top: number) => {
+      doc.font('Helvetica-Bold').fontSize(11).fillColor('#000');
+      doc.text('#', x.no, top);
+      doc.text('Item', x.item, top);
+      doc.text('Amount', x.amt, top, { width: 95, align: 'right' });
+      doc.moveTo(50, top + 16).lineTo(545, top + 16).strokeColor('#999').stroke();
+      return top + 24;
+    };
+    y = houseHeader(y);
+    doc.font('Helvetica').fontSize(11);
+    if (!r.house.entries.length) {
+      doc.fillColor('#555').text('No house expenses on this day.', x.item, y).fillColor('#000');
+      y += 24;
+    }
+    r.house.entries.forEach((e, i) => {
+      if (y > 740) {
+        doc.addPage();
+        y = houseHeader(50);
+        doc.font('Helvetica').fontSize(11);
+      }
+      doc.fillColor('#000').text(String(i + 1), x.no, y);
+      doc.text(e.item, x.item, y, { width: 350, ellipsis: true, lineBreak: false });
+      doc.text(rs(e.amount), x.amt, y, { width: 95, align: 'right' });
+      y += 20;
+    });
+    doc.moveTo(50, y).lineTo(545, y).strokeColor('#999').stroke();
+    y += 16;
+    if (y > 730) {
+      doc.addPage();
+      y = 50;
+    }
+    line('Spent today', '- ' + rs(r.house.spent));
+    y += 4;
+    line('House total so far', rs(r.house.totalSpent), true);
 
     doc.end();
   });

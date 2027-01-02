@@ -35,11 +35,14 @@ export const TABS = {
   reminders: 'Reminders',
   jobs: 'Jobs',
   searches: 'Searches', // one row per job search: how many jobs each API gave, how many matched
+  house: 'HouseExpenses', // your house expense list (your own layout; GIA only adds rows)
 } as const;
 
 const HEADERS: Record<string, string[]> = {
   [TABS.expenses]: ['Date', 'Type', 'Item', 'Category', 'Amount', 'Deleted', 'Added At'],
   [TABS.reminders]: ['Title', 'Date', 'Repeat Yearly', 'Notes', 'Added At'],
+  // Your first 3 headers are kept as they are; only the 4th is added.
+  [TABS.house]: ['Date', 'Reason', 'Amount', 'Added by GIA'],
   [TABS.searches]: ['Date', 'Time', 'JSearch', 'SerpApi', 'Remotive', 'Total Fetched', 'New', 'Checked by Gemini', 'Matched', 'Added', 'Next Pages'],
   [TABS.jobs]: [
     'Date',

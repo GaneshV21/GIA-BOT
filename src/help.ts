@@ -2,16 +2,18 @@
 export const HELP_TEXT = `🤖 GIA - Ganesh Intelligent Agent
 You can type a command, or just say it in words (text or voice note, English or Tanglish).
 
-💰 EXPENSES
-/balance - opening, income, spent, balance in hand
-/add 20000 plumber work - add an expense
-/income 100000 salary - add income
-/undo - remove the last entry
+💰 EXPENSES (two lists: 🏠 house and 👤 personal)
+/balance - personal balance in hand + house total spent
+/add house 3000 cement - add a house expense
+/add personal 500 lunch - add a personal expense
+/add 3000 cement - asks: house or personal?
+/income 100000 salary - add income (personal)
+/undo house, /undo personal - remove the last entry (/undo alone asks which)
 /report - yesterday's expense PDF
 /report today - today's PDF so far
 /report 2026-12-20 - PDF for that day
 /setbalance 500000 - set the opening balance
-Say: "gave 20000 for plumber and 250 for tea", "yesterday I spent 1 lakh for cement", "got salary 1 lakh", "how much in hand?", "how much for cement?", "delete the last entry", "send today's expense report"
+Say: "add 32000 for cement in house expenses", "500 for lunch in my personal expenses", "gave 20000 for plumber" (I'll ask house or personal), "yesterday I spent 1 lakh for cement", "got salary 1 lakh", "how much in hand?", "how much for cement?", "delete the last entry", "send today's expense report"
 
 🔔 REMINDERS
 /reminders - everything in the next 30 days
@@ -40,7 +42,7 @@ If any of these doesn't come, just ask in words (e.g. "search jobs", "any pendin
 export const MENU_COMMANDS = [
   { command: 'help', description: 'All commands and examples' },
   { command: 'balance', description: 'Balance in hand' },
-  { command: 'add', description: 'Add expense: /add 20000 plumber' },
+  { command: 'add', description: 'Add expense: /add house 3000 cement' },
   { command: 'income', description: 'Add income: /income 100000 salary' },
   { command: 'undo', description: 'Remove the last entry' },
   { command: 'report', description: 'Expense PDF (yesterday / today / date)' },
